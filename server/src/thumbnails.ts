@@ -16,8 +16,9 @@
 // and show them honestly.
 
 import type { Ctx } from "@hatch/space-sdk";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
+import { pageKindOf } from "./pagekind";
 
 export interface ThumbResult {
   id: number;
@@ -601,7 +602,7 @@ export async function resolveThumbnails(
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) return [];
   const items = await db
-    .select({ id: schema.items.id, source: schema.items.source, url: schema.items.url })
+    .select({ id: schema.items.id, source: schema.items.source, url: schema.items.url, title: schema.items.title })
     .from(schema.items)
     .where(inArray(schema.items.id, uniqueIds));
   const itemById = new Map(items.map((i) => [i.id, i]));
@@ -620,6 +621,15 @@ export async function resolveThumbnails(
     }
     if (item.source !== "bookmark" || !item.url) {
       results.set(id, { id, status: "na", url: null, reason: null });
+      continue;
+    }
+    // Author / listing / search pages have no cover to identify and
+    // are never fetched (they live on their own explore tab).
+    if (pageKindOf(item.source, item.url, item.title).kind === "nonwork") {
+      results.set(id, {
+        id, status: "na", url: null,
+        reason: "作者・一覧ページのため表紙対象外",
+      });
       continue;
     }
     const hit = cachedById.get(id);
@@ -681,22 +691,27 @@ export async function thumbnailStats(
   dimension?: "2d" | "3d" | "other",
 ): Promise<{ ok: number; failed: number; unchecked: number; total: number }> {
   const db = ctx.db<typeof schema>();
-  const [totalRows, rows] = await Promise.all([
-    db
-      .select({ n: sql<number>`count(*)` })
-      .from(schema.items)
-      .where(dimension
-        ? and(eq(schema.items.source, "bookmark"), eq(schema.items.dimension, dimension))
-        : eq(schema.items.source, "bookmark")),
-    db
-      .select({ status: schema.thumbnails.status, n: sql<number>`count(*)` })
-      .from(schema.thumbnails)
-      .innerJoin(schema.items, eq(schema.items.id, schema.thumbnails.itemId))
-      .where(dimension ? eq(schema.items.dimension, dimension) : undefined)
-      .groupBy(schema.thumbnails.status),
-  ]);
-  const ok = rows.find((r) => r.status === "ok")?.n ?? 0;
-  const failed = rows.find((r) => r.status === "failed")?.n ?? 0;
-  const total = totalRows[0]?.n ?? 0;
+  // Author/listing/search pages are excluded from both the total and
+  // the cached-status counts: they are not cover targets and must not
+  // inflate 取得不可. Classification is URL-shape based, so count in JS.
+  const rows = await db
+    .select({
+      url: schema.items.url, title: schema.items.title,
+      status: schema.thumbnails.status,
+    })
+    .from(schema.items)
+    .leftJoin(schema.thumbnails, eq(schema.thumbnails.itemId, schema.items.id))
+    .where(dimension
+      ? and(eq(schema.items.source, "bookmark"), eq(schema.items.dimension, dimension))
+      : eq(schema.items.source, "bookmark"));
+  let ok = 0;
+  let failed = 0;
+  let total = 0;
+  for (const r of rows) {
+    if (pageKindOf("bookmark", r.url, r.title).kind === "nonwork") continue;
+    total += 1;
+    if (r.status === "ok") ok += 1;
+    else if (r.status === "failed") failed += 1;
+  }
   return { ok, failed, unchecked: Math.max(0, total - ok - failed), total };
 }

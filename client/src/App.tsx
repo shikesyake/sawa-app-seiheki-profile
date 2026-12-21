@@ -7,6 +7,14 @@ type Overview = ApiResponse<typeof api, "getOverview">;
 type Item = ApiResponse<typeof api, "searchItems">["items"][number];
 type Dimension = "2d" | "3d" | "other";
 type Axis = "body" | "preg" | "control";
+// Bookmark page kind: work pages vs author/listing/search pages vs
+// unknown URL shape. Explore defaults to work pages only.
+type PageKind = "work" | "nonwork" | "unknown";
+const PAGE_KIND_LABEL: Record<PageKind, string> = {
+  work: "作品ページ",
+  nonwork: "作者・一覧ページ",
+  unknown: "判定不明",
+};
 // Structure: 全体像 and メモ are top-level siblings. Inside 全体像, a
 // 2D/3D dimension switch selects the container; 探索 / 重複 / 作者(2D) /
 // ドメイン(3D) live inside the selected dimension and never mix across.
@@ -129,6 +137,7 @@ interface Filters {
   // spot, so explore defaults to bookmarks and bookshelf rows appear
   // only when 本棚 is explicitly picked in the source filter.
   source: "bookshelf" | "bookmark" | "pixiv";
+  pageKind: PageKind;
   axis: "all" | Axis | "none";
   domains: string[];
   author: string;
@@ -138,7 +147,7 @@ interface Filters {
   page: number;
 }
 const DEFAULT_FILTERS: Filters = {
-  query: "", source: "bookmark", axis: "all",
+  query: "", source: "bookmark", pageKind: "work", axis: "all",
   domains: [], author: "", tag: "", sort: "source", dupOnly: false, page: 0,
 };
 
@@ -323,9 +332,7 @@ export function App() {
         )}
         {data && split && topTab === "overview" && view === "explore" && (
           <ExploreTab mode={mode} filters={filters} setFilters={setFilters}
-            thumbStats={split.thumbStats}
-            metaStats={split.metaStats}
-            allDomains={split.domains}
+            split={split}
             blurAll={blurThumbs} onToggleBlur={toggleBlur} />
         )}
         {data && split && topTab === "overview" && view === "rankings" && mode === "2d" && (
@@ -458,6 +465,8 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
           少しでも刺さったら開く・一気にブクマする収集だから、同名タイトル・同作者・
           同ドメイン×キーワードの反復が多いものほど刺さってる、という読みでスコア化した。
           定型タイトル（「Kemono」「| Hitomi.la」等）は除外済み。
+          作者ページ・一覧・検索ページ{fmt(data.dupStats.nonworkExcluded)}件も
+          作品として数えず、重複集計から外してある（探索の「作者・一覧ページ」タブで確認できる）。
         </p>
         <div className="mt-2 flex flex-wrap gap-3">
           <button type="button" onClick={goDup}
@@ -475,7 +484,7 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
       <div className="space-y-3">
         {[
           { key: "bookshelf" as const, label: "本棚（同人誌アーカイブ）", counts: shelf, note: "BEASTARS漫画本編と単体画像は除外。作者フォルダ整理が中心。" },
-          { key: "bookmark" as const, label: "Chromeブックマーク（エロ関係のみ）", counts: bm, note: `2プロファイル計${fmt(data.bookmarkFilter.total)}件からエロ関係だけを収録（下の収録基準参照）。ドメインとタイトル信号で2D/3Dを自動判定。` },
+          { key: "bookmark" as const, label: "Chromeブックマーク（エロ関係のみ）", counts: bm, note: `2プロファイル計${fmt(data.bookmarkFilter.total)}件からエロ関係だけを収録（下の収録基準参照）。ドメインとタイトル信号で2D/3Dを自動判定。ページ種別の内訳は作品ページ${fmt(data.pageKindCounts.work)}件／作者・一覧・検索ページ${fmt(data.pageKindCounts.nonwork)}件／判定不明${fmt(data.pageKindCounts.unknown)}件で、探索では分けて表示し、作者・一覧ページは作品として数えない。` },
         ].map((s) => (
           <article key={s.key} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
             <div className="flex items-baseline justify-between gap-2">
@@ -534,7 +543,10 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
             表紙サムネイル: 取得済み{fmt(data.thumbStats.ok)}件 ／
             取得不可{fmt(data.thumbStats.failed)}件 ／
             未取得{fmt(data.thumbStats.unchecked)}件
-            <span className="text-[var(--dim)]">（ブックマーク{fmt(data.thumbStats.total)}件中）</span>
+            <span className="text-[var(--dim)]">
+              （作品・判定不明ブックマーク{fmt(data.thumbStats.total)}件中。
+              作者・一覧{fmt(data.pageKindCounts.nonwork)}件は対象外）
+            </span>
           </p>
           <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
             探索で表示したブックマークから順に、表紙サムネイルだけを取得して保存する
@@ -542,9 +554,10 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
             大きい版の表紙1枚、kemonoは後釜pawchiveのプレビュー画像1枚で、
             1枚目が横長バナー状なら2枚目を使う）。初期表示はぼかしで、タップすると拡大表示してぼかしも解除、
             画像の周りをタップで戻る。
-            hitomiの作者・検索など一覧ページやkemonoのファイル単体ページ等、
-            表紙が取れないものは「取得不可」として理由付きで数える。
-            本棚とpixivタグは表紙対象外。
+            hitomiの作者ページや検索ページなど、作品ではないページは
+            探索の別タブに分けて表紙取得の対象外にし、「取得不可」にも数えない。
+            kemonoのファイル単体ページ等、作品側で表紙が取れないものだけを
+            「取得不可」として理由付きで数える。本棚とpixivタグも表紙対象外。
           </p>
           <p className="mono mt-3 text-sm">
             ページメタデータ: 取得済み{fmt(data.metaStats.ok)}件 ／
@@ -557,7 +570,8 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
             その他はページのmeta情報）。メタデータで作者が取れた項目は作者不明扱いを外れ、
             作者絞り込みとランキングにも入る。作者名タップで作者ページ
             （構成できないものはアプリ内の作者絞り込み）へ、タグはタップで絞り込み、検索でも当たる。
-            本文ページ画像は取得しない。pixiv・danbooru・rule34等は取得を弾くため取得不可になる。
+            本文ページ画像は取得しない。作者・一覧ページはメタデータ取得の対象外で、
+            取得不可にも数えない。pixiv・danbooru・rule34等は取得を弾くため取得不可になる。
             kemonoの項目はタイトルもボタンも既定で後釜pawchive.pw版を開き、
             pawchiveに対応が無いもの（ファイル単体ページ、pawchive側で404等）は
             ボタン表示が「pawchiveなし・kemono.crで開く」に変わってkemono.cr側を開く。
@@ -626,7 +640,9 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
         ))}
       </div>
       <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
-        軸は複数一致あり。タイトルに要素が出ない作品は「軸なし」に寄るため、実態より控えめな数字。
+        軸は複数一致あり。ブックマークの軸集計からは作者・一覧・検索ページ
+        {fmt(data.pageKindCounts.nonwork)}件を外してある（作品として数えない）。
+        タイトルに要素が出ない作品は「軸なし」に寄るため、実態より控えめな数字。
         pixiv側はタグ自体が中身を表すので、部位・衣装（おっぱい344・巨乳272・ぱんつ171・おへそ161）と
         拘束・強制（拘束186・触手169・強制絶頂98）、孕み（中出し246）の三軸が最も素直に出る。
       </p>
@@ -674,13 +690,11 @@ const SITE_GROUPS: { label: string; domains: string[] }[] = [
   { label: "X", domains: ["x.com", "twitter.com"] },
 ];
 
-function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomains, blurAll, onToggleBlur }: {
+function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur }: {
   mode: Dimension;
   filters: Filters;
   setFilters: (f: Filters) => void;
-  thumbStats: Split["thumbStats"];
-  metaStats: Split["metaStats"];
-  allDomains: Split["domains"];
+  split: Split;
   blurAll: boolean;
   onToggleBlur: (blur: boolean) => void;
 }) {
@@ -692,8 +706,9 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
     queryFn: () => api.searchItems({ ...filters, dimension: mode, pageSize }),
     ...READ_RETRY,
   });
+  // Author/listing/search pages get no cover or metadata fetch.
   const bookmarkIds = (result.data?.items ?? [])
-    .filter((i) => i.source === "bookmark")
+    .filter((i) => i.source === "bookmark" && i.pageKind !== "nonwork")
     .map((i) => i.id);
   const thumbs = useQuery({
     queryKey: ["thumbs", bookmarkIds.join(",")],
@@ -734,7 +749,7 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
   const [fetchingAuthors, setFetchingAuthors] = useState(false);
   const [authorFetchStopped, setAuthorFetchStopped] = useState(false);
   useEffect(() => {
-    if (filters.sort !== "author" || !authorBatchKey) return;
+    if (filters.sort !== "author" || filters.pageKind !== "work" || !authorBatchKey) return;
     if (attemptedAuthorBatches.current.has(authorBatchKey)) return;
     // Cap per mount (10 batches × 60): unfiltered, thousands of items
     // are unchecked, and auto-fetching all of them would hammer the
@@ -754,13 +769,17 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
       })
       .catch(() => { /* next manual reload retries */ })
       .finally(() => setFetchingAuthors(false));
-  }, [filters.sort, authorBatchKey, queryClient]);
+  }, [filters.sort, filters.pageKind, authorBatchKey, queryClient]);
   const thumbById = new Map((thumbs.data?.thumbs ?? []).map((t) => [t.id, t]));
   const metaById = new Map((metas.data?.metas ?? []).map((m) => [m.id, m]));
   const set = (patch: Partial<Filters>) => setFilters({ ...filters, ...patch, page: patch.page ?? 0 });
-  const domainCount = new Map(allDomains.map((d) => [d.domain, d.n]));
+  // Site picker counts follow the selected page-kind tab, so picking
+  // hitomi on the work tab shows work counts, not author pages too.
+  const kindDomains = split.domainsByKind[filters.pageKind] ?? [];
+  const domainCount = new Map(kindDomains.map((d) => [d.domain, d.n]));
   const groupedDomains = new Set(SITE_GROUPS.flatMap((g) => g.domains));
-  const otherDomains = allDomains.filter((d) => !groupedDomains.has(d.domain)).slice(0, 40);
+  const otherDomains = kindDomains.filter((d) => !groupedDomains.has(d.domain)).slice(0, 40);
+  const kindCounts = result.data?.pageKindCounts ?? split.pageKindCounts;
   const toggleDomains = (domains: string[]) => {
     const selected = new Set(filters.domains);
     const allOn = domains.every((d) => selected.has(d));
@@ -793,11 +812,41 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
         </button>
       </form>
 
+      <div className="mt-3 flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
+        role="group" aria-label="ページ種別の切替（作品ページと作者・一覧ページを分ける）">
+        {(["work", "nonwork", "unknown"] as PageKind[]).map((kind) => (
+          <button key={kind} type="button" aria-pressed={filters.pageKind === kind}
+            aria-label={`${PAGE_KIND_LABEL[kind]}だけを表示（${fmt(kindCounts[kind])}件）`}
+            onClick={() => set({ pageKind: kind, source: "bookmark" })}
+            className={`flex-1 rounded-lg px-1 text-[13px] font-semibold whitespace-nowrap sm:text-sm ${
+              filters.pageKind === kind
+                ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                : "text-[var(--dim)]"
+            }`}>
+            {kind === "work" ? "作品" : kind === "nonwork" ? "作者・一覧" : "判定不明"}
+            <span className="mono ml-1 text-xs font-medium opacity-80">
+              {fmt(kindCounts[kind])}
+            </span>
+          </button>
+        ))}
+      </div>
+      <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
+        ブックマーク先が作品・投稿・動画ページか、作者ページ／一覧・検索ページかを
+        URLの形で分けた。通常は作品ページだけを表示し、作者・一覧ページは
+        作品として数えず別タブに置く。件数は現在の絞り込み条件での内訳。
+        {DIM_LABEL[mode]}のブックマーク全体では作品{fmt(split.pageKindCounts.work)}件 ／
+        作者・一覧{fmt(split.pageKindCounts.nonwork)}件 ／
+        判定不明{fmt(split.pageKindCounts.unknown)}件。
+      </p>
+
       <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="ソースで絞り込み">
         {(mode === "2d"
           ? [["bookmark", "ブックマーク"], ["bookshelf", "本棚"], ["pixiv", "pixivタグ"]] as const
           : [["bookmark", "ブックマーク"]] as const).map(([k, label]) => (
-          <Chip key={k} active={filters.source === k} onClick={() => set({ source: k })}>{label}</Chip>
+          <Chip key={k} active={filters.source === k}
+            onClick={() => set(k === "bookmark" ? { source: k } : { source: k, pageKind: "work" })}>
+            {label}
+          </Chip>
         ))}
         <button type="button" aria-expanded={sitesOpen}
           aria-label={sitesOpen ? "サイト別絞り込みを閉じる" : "サイト別絞り込みを開く"}
@@ -811,10 +860,11 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
         </button>
       </div>
       <p className="mt-1.5 text-xs text-[var(--dim)]">
-        {DIM_LABEL[mode]}の項目のみ表示中。
+        {DIM_LABEL[mode]}の{PAGE_KIND_LABEL[filters.pageKind]}のみ表示中。
         {mode === "2d"
-          ? "デフォルトはブックマークのみ。本棚は「本棚」を選んだときだけ表示する。"
+          ? "デフォルトはブックマークの作品ページのみ。本棚とpixivタグは作品側として「本棚」「pixivタグ」を選んだときだけ表示する。"
           : "本棚とpixivタグは2次元側のソース。"}
+        サイト別の件数も選択中のページ種別で数える。
       </p>
       {sitesOpen && (
         <div className="mt-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
@@ -863,9 +913,11 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
         <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none" })}>軸なし</Chip>
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="重複・作者で絞り込み">
-        <Chip active={filters.dupOnly} onClick={() => set({ dupOnly: !filters.dupOnly })}>
-          重複・反復ありのみ
-        </Chip>
+        {filters.pageKind !== "nonwork" && (
+          <Chip active={filters.dupOnly} onClick={() => set({ dupOnly: !filters.dupOnly })}>
+            重複・反復ありのみ
+          </Chip>
+        )}
         {mode === "2d" && (
           <Chip active={filters.author === "__unknown__"}
             onClick={() => set({ author: filters.author === "__unknown__" ? "" : "__unknown__" })}>
@@ -920,12 +972,23 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
         </label>
       </div>
 
-      <p className="mono mt-1 text-xs leading-relaxed text-[var(--dim)]">
-        表紙サムネイル: 取得済み{fmt(thumbStats.ok)} ／ 取得不可{fmt(thumbStats.failed)} ／
-        未取得{fmt(thumbStats.unchecked)}。メタデータ: 取得済み{fmt(metaStats.ok)} ／
-        取得不可{fmt(metaStats.failed)} ／ 未取得{fmt(metaStats.unchecked)}
-        （{DIM_LABEL[mode]}のブックマーク{fmt(thumbStats.total)}件中。表示したページから順に取得）
-      </p>
+      {filters.pageKind === "nonwork" ? (
+        <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
+          作者・一覧ページは表紙サムネイルとページメタデータの取得対象外
+          （作品ではないので取得不可にも数えない）。
+        </p>
+      ) : result.data && (
+        <p className="mono mt-1 text-xs leading-relaxed text-[var(--dim)]">
+          表紙サムネイル: 取得済み{fmt(result.data.fetchStats.thumb.ok)} ／
+          取得不可{fmt(result.data.fetchStats.thumb.failed)} ／
+          未取得{fmt(result.data.fetchStats.thumb.unchecked)}。メタデータ:
+          取得済み{fmt(result.data.fetchStats.meta.ok)} ／
+          取得不可{fmt(result.data.fetchStats.meta.failed)} ／
+          未取得{fmt(result.data.fetchStats.meta.unchecked)}
+          （現在の絞り込みのブックマーク{fmt(result.data.fetchStats.thumb.total)}件中。
+          表示したページから順に取得）
+        </p>
+      )}
 
       {filters.sort === "author" && (
         <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]" role="status">
@@ -946,7 +1009,7 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
       )}
       {result.data && result.data.items.length === 0 && (
         <p className="py-12 text-center text-sm text-[var(--dim)]">
-          {DIM_LABEL[mode]}側に、条件に合う項目がありません。
+          {DIM_LABEL[mode]}側の{PAGE_KIND_LABEL[filters.pageKind]}に、条件に合う項目がありません。
         </p>
       )}
       <ul className="mt-2 divide-y divide-[var(--border)]">
@@ -968,7 +1031,10 @@ function ExploreTab({ mode, filters, setFilters, thumbStats, metaStats, allDomai
               meta={metaById.get(item.id)}
               onTag={(tag) => set({ tag })}
               onAuthor={mode === "2d"
-                ? (name) => setFilters({ ...DEFAULT_FILTERS, author: name, sort: "dup" })
+                ? (name) => setFilters({
+                    ...DEFAULT_FILTERS, author: name, sort: "dup",
+                    pageKind: filters.pageKind,
+                  })
                 : undefined} />
           </Fragment>
         ))}
@@ -1016,6 +1082,16 @@ function ThumbBox({ item, thumb, blurAll }: {
         <span className="flex h-full flex-col items-center justify-center gap-1 text-[var(--dim)]">
           <span className="text-base font-bold">{item.source === "pixiv" ? "タグ" : "本棚"}</span>
           <span className="text-[10px]">表紙対象外</span>
+        </span>
+      </span>
+    );
+  }
+  if (item.pageKind === "nonwork") {
+    return (
+      <span className={boxClass} role="img" aria-label="作者・一覧ページのため表紙対象外">
+        <span className="flex h-full flex-col items-center justify-center gap-1 px-1 text-center text-[var(--dim)]">
+          <span className="text-sm font-bold">一覧</span>
+          <span className="text-[10px] leading-tight">作者・一覧ページ</span>
         </span>
       </span>
     );
@@ -1146,6 +1222,13 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
     },
   });
   if (item.source !== "bookmark") return null;
+  if (item.pageKind === "nonwork") {
+    return (
+      <p className="mt-1 text-xs text-[var(--dim)]">
+        作品ページではないため、表紙・メタデータは取得しない。
+      </p>
+    );
+  }
   const effective = meta ?? (item.meta ? { ...item.meta, id: item.id } : undefined);
   if (!effective) {
     return <p className="mt-1 text-xs text-[var(--dim)]">メタデータ取得中…</p>;
@@ -1309,9 +1392,22 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
     <li className="py-3">
       <div className="flex items-start gap-2.5">
         <ThumbBox item={item} thumb={thumb} blurAll={blurAll} />
-        <span className="mono mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-xs font-bold text-black/70"
-          style={{ background: DIM_COLOR[item.dimension] }}>
-          {DIM_LABEL[item.dimension]}
+        <span className="mt-0.5 flex shrink-0 flex-col items-stretch gap-1">
+          <span className="mono rounded px-1.5 py-0.5 text-center text-xs font-bold text-black/70"
+            style={{ background: DIM_COLOR[item.dimension] }}>
+            {DIM_LABEL[item.dimension]}
+          </span>
+          {item.source === "bookmark" && (
+            <span className={`rounded px-1.5 py-0.5 text-center text-[10px] font-semibold ${
+              item.pageKind === "work"
+                ? "bg-[var(--surface2)] text-[var(--dim)]"
+                : item.pageKind === "nonwork"
+                  ? "bg-[var(--axis-control)] text-white"
+                  : "border border-dashed border-[var(--border)] text-[var(--dim)]"
+            }`}>
+              {item.pageKind === "work" ? "作品" : item.pageKind === "nonwork" ? "作者・一覧" : "判定不明"}
+            </span>
+          )}
         </span>
         <div className="min-w-0 flex-1">
           {titleHref ? (
@@ -1362,7 +1458,11 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
           </div>
           <MetaBlock item={item} meta={metaProp} onTag={onTag}
             onAuthor={onAuthor} creatorUrl={creatorUrl} />
-          <p className="mt-1 text-xs text-[var(--dim)]">判定: {item.dimensionBasis}</p>
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            判定: {item.dimensionBasis}
+            {item.source === "bookmark" &&
+              ` ・ ページ種別: ${PAGE_KIND_LABEL[item.pageKind]}（${item.pageKindBasis}）`}
+          </p>
         </div>
         <button type="button" aria-label={`${item.title} の分類を修正`}
           onClick={() => { setDraftDim(item.dimension); setDraftAxes(item.axes); setEditing(!editing); }}
@@ -1482,6 +1582,8 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
         </p>
         <p className="mono mt-2 text-xs leading-relaxed text-[var(--dim)]">
           反復信号あり {fmt(d.stats.scoredItems)} / {fmt(d.stats.totalItems)} 件。
+          作者・一覧・検索ページ{fmt(d.stats.nonworkExcluded)}件は作品として数えず
+          この集計から除外（探索の「作者・一覧ページ」タブで確認できる）。
           URL完全重複は取り込み時に除去済みで0件。
           定型タイトル{d.stats.genericExamples.map((e) => `「${e.title}」${e.n}件`).join("・")}
           など計{fmt(d.stats.genericTitleItems)}件はページの型であって好みではないので除外。
@@ -1648,6 +1750,7 @@ function AuthorTab({ data, split, jumpTo }: {
           <p className="mono mb-3 text-xs text-[var(--dim)]">
             作者抽出（2次元）: ブクマ {fmt(dup.data.stats.authorKnownBookmark)} 件 ／ 作者不明 {fmt(dup.data.stats.authorUnknownBookmark)} 件、
             本棚 {fmt(dup.data.stats.authorKnownBookshelf)} 件 ／ 作者フォルダなし {fmt(dup.data.stats.authorUnknownBookshelf)} 件。
+            作者・一覧・検索ページ{fmt(dup.data.stats.nonworkExcluded)}件は作品として数えず除外。
             「その他」{fmt(dup.data.dimensionCounts.other)}件は含めていない。
           </p>
           <ul className="divide-y divide-[var(--border)]">
@@ -1699,19 +1802,23 @@ function AuthorTab({ data, split, jumpTo }: {
 function DomainTab({ split, otherCount, jumpTo }: {
   split: Split; otherCount: number; jumpTo: (p: JumpPatch) => void;
 }) {
-  const domains = split.domains.slice(0, 40);
+  const domains = (split.domainsByKind.work ?? []).slice(0, 40);
   const maxDomain = domains[0]?.n ?? 1;
   return (
     <div>
       <SectionTitle>ブックマークの保存先ドメイン（3次元）</SectionTitle>
       <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        ドメイン集計は3次元項目を中心に行う。件数は3次元判定のブックマークだけで数え、
-        同じドメインにある2次元分は含めない。「その他」{fmt(otherCount)}件も
-        どちらにも含めていない。タップするとそのドメインの3次元項目を開く。
+        ドメイン集計は3次元項目を中心に行う。件数は3次元判定の作品ページ
+        ブックマークだけで数え、同じドメインにある2次元分と、作者・一覧・検索ページ
+        {fmt(split.pageKindCounts.nonwork)}件・判定不明{fmt(split.pageKindCounts.unknown)}件は
+        含めない。「その他」{fmt(otherCount)}件もどちらにも含めていない。
+        タップするとそのドメインの3次元作品ページを開く。
         ドメイン×キーワードの反復は3次元側の重複で見る。
       </p>
       <p className="mono mb-3 text-xs text-[var(--dim)]">
-        3次元ブックマーク {fmt(split.bookmarkTotal)} 件 ／ ドメイン {fmt(split.domains.length)} 種
+        3次元ブックマーク {fmt(split.bookmarkTotal)} 件（作品{fmt(split.pageKindCounts.work)} ／
+        作者・一覧{fmt(split.pageKindCounts.nonwork)} ／ 判定不明{fmt(split.pageKindCounts.unknown)}）
+        ／ 作品ページのドメイン {fmt((split.domainsByKind.work ?? []).length)} 種
       </p>
       {domains.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--dim)]">3次元のブックマークがありません。</p>
@@ -1908,7 +2015,7 @@ function NotesTab() {
           title: "ブックマーク判定の限界",
           body: [
             "ブックマークはエロ関係だけを収録している（基準と除外件数は全体像の概要に明示）。Xのブックマークはタイトルがほぼ「X」だけのため判定できず除外側に入り、Bunkrも名前や日付だけのアルバムが多く、その分は「その他」に残って2次元／3次元のどちらにも含めていない。催眠・拘束・触手がブックマークのタイトルに少ないのは動画タイトルの表記習慣の影響で、軸が弱いという意味ではない。",
-            "作者抽出も当初はブックマーク445/4,511件で、残りは作者不明として明示している（取得済みメタデータの作者・サークルが増えるほど改善する）。作者集計は2次元項目だけで行い、ドメイン集計は3次元項目を中心に読む。",
+            "作者抽出も当初はブックマーク445/4,511件で、残りは作者不明として明示している（取得済みメタデータの作者・サークルが増えるほど改善する）。作者集計は2次元項目だけで行い、ドメイン集計は3次元項目を中心に読む。ブックマーク先が作者ページ・一覧・検索ページのものはURLの形で分けて探索の別タブに置き、作品として数えず重複・作者・ドメイン・軸の集計から外している（判定不明は推測で寄せず別タブ）。",
           ],
         },
       ],

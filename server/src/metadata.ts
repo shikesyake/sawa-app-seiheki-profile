@@ -7,8 +7,9 @@
 // are cached in item_metadata so coverage counts stay honest.
 
 import type { Ctx } from "@hatch/space-sdk";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
+import { pageKindOf } from "./pagekind";
 import {
   BROWSER_UA, fetchWithTimeout, isFetchableUrl, isTransientFailureReason,
 } from "./thumbnails";
@@ -306,7 +307,7 @@ export async function resolveMetadata(
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) return [];
   const items = await db
-    .select({ id: schema.items.id, source: schema.items.source, url: schema.items.url })
+    .select({ id: schema.items.id, source: schema.items.source, url: schema.items.url, title: schema.items.title })
     .from(schema.items)
     .where(inArray(schema.items.id, uniqueIds));
   const itemById = new Map(items.map((i) => [i.id, i]));
@@ -322,6 +323,15 @@ export async function resolveMetadata(
     const item = itemById.get(id);
     if (!item || item.source !== "bookmark" || !item.url) {
       results.set(id, toResult(id, undefined));
+      continue;
+    }
+    // Author / listing / search pages carry no work metadata and are
+    // never fetched (they live on their own explore tab).
+    if (pageKindOf(item.source, item.url, item.title).kind === "nonwork") {
+      results.set(id, {
+        ...toResult(id, undefined),
+        reason: "作者・一覧ページのためメタデータ対象外",
+      });
       continue;
     }
     const hit = cachedById.get(id);
@@ -389,23 +399,27 @@ export async function metadataStats(
   dimension?: "2d" | "3d" | "other",
 ): Promise<{ ok: number; failed: number; unchecked: number; total: number }> {
   const db = ctx.db<typeof schema>();
-  const [totalRows, rows] = await Promise.all([
-    db
-      .select({ n: sql<number>`count(*)` })
-      .from(schema.items)
-      .where(dimension
-        ? and(eq(schema.items.source, "bookmark"), eq(schema.items.dimension, dimension))
-        : eq(schema.items.source, "bookmark")),
-    db
-      .select({ status: schema.itemMetadata.status, n: sql<number>`count(*)` })
-      .from(schema.itemMetadata)
-      .innerJoin(schema.items, eq(schema.items.id, schema.itemMetadata.itemId))
-      .where(dimension ? eq(schema.items.dimension, dimension) : undefined)
-      .groupBy(schema.itemMetadata.status),
-  ]);
-  const ok = rows.find((r) => r.status === "ok")?.n ?? 0;
-  const failed = rows.find((r) => r.status === "failed")?.n ?? 0;
-  const total = totalRows[0]?.n ?? 0;
+  // Author/listing/search pages are excluded from both the total and
+  // the cached-status counts (see thumbnailStats).
+  const rows = await db
+    .select({
+      url: schema.items.url, title: schema.items.title,
+      status: schema.itemMetadata.status,
+    })
+    .from(schema.items)
+    .leftJoin(schema.itemMetadata, eq(schema.itemMetadata.itemId, schema.items.id))
+    .where(dimension
+      ? and(eq(schema.items.source, "bookmark"), eq(schema.items.dimension, dimension))
+      : eq(schema.items.source, "bookmark"));
+  let ok = 0;
+  let failed = 0;
+  let total = 0;
+  for (const r of rows) {
+    if (pageKindOf("bookmark", r.url, r.title).kind === "nonwork") continue;
+    total += 1;
+    if (r.status === "ok") ok += 1;
+    else if (r.status === "failed") failed += 1;
+  }
   return { ok, failed, unchecked: Math.max(0, total - ok - failed), total };
 }
 
@@ -416,7 +430,10 @@ export async function topMetaTags(
 ): Promise<{ tag: string; n: number }[]> {
   const db = ctx.db<typeof schema>();
   const rows = await db
-    .select({ tagsJson: schema.itemMetadata.tagsJson })
+    .select({
+      tagsJson: schema.itemMetadata.tagsJson,
+      url: schema.items.url, title: schema.items.title,
+    })
     .from(schema.itemMetadata)
     .innerJoin(schema.items, eq(schema.items.id, schema.itemMetadata.itemId))
     .where(dimension
@@ -424,6 +441,7 @@ export async function topMetaTags(
       : eq(schema.itemMetadata.status, "ok"));
   const counts = new Map<string, number>();
   for (const r of rows) {
+    if (pageKindOf("bookmark", r.url, r.title).kind === "nonwork") continue;
     for (const tag of JSON.parse(r.tagsJson) as string[]) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }

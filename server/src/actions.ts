@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
 import * as schema from "./schema";
 import { SEED_BOOKMARKS, SEED_BOOKSHELF } from "./seed-data";
 import {
@@ -11,9 +11,10 @@ judgeAdultBookmark,
 type Axis,
 type Dimension,
 } from "./classify";
-import { buildDupIndex, dupWeight, normAuthorName, type DupDimension, type DupIndex, type DupRow } from "./duplicates";
+import { buildDupIndex, dupWeight, extractCreatorName, normAuthorName, type DupDimension, type DupIndex, type DupRow } from "./duplicates";
 import { resolveThumbnails, thumbnailStats } from "./thumbnails";
 import { metadataStats, resolveMetadata, topMetaTags } from "./metadata";
+import { pageKindOf, type PageKind } from "./pagekind";
 
 // pixiv bookmark tag frequencies (2026-12-20, top tags; 系計 = combined variants).
 const PIXIV_TAGS: [string, number][] = [
@@ -106,6 +107,9 @@ interface DupCacheEntry {
   fingerprint: string;
   index: DupIndex;
   lightRows: { id: number; source: string; count: number | null; axes: Axis[] }[];
+  // Author / listing / search pages excluded from this scope's
+  // aggregation so they are never counted as works.
+  nonworkExcluded: number;
 }
 // One index per scope: "all" only feeds the unchanged overview summary;
 // explore / duplicates / rankings use the selected dimension's index so
@@ -173,7 +177,12 @@ async function loadDupEntry(ctx: Ctx, scope: DupScope = "all"): Promise<DupCache
       })
       .from(schema.items)
       .leftJoin(schema.itemMetadata, eq(schema.itemMetadata.itemId, schema.items.id));
-    const dupRows: DupRow[] = rows.map((r) => {
+    // Non-work bookmark pages (author / listing / search) never enter
+    // the repetition index or the axis aggregates: they are not works.
+    const isNonwork = (r: (typeof rows)[number]) =>
+      pageKindOf(r.source, r.url, r.title).kind === "nonwork";
+    const workRows = rows.filter((r) => !isNonwork(r));
+    const dupRows: DupRow[] = workRows.map((r) => {
       const axes = JSON.parse(r.axesJson) as string[];
       const axisHits: Record<string, string[]> = {};
       if (axes.length) {
@@ -197,8 +206,8 @@ async function loadDupEntry(ctx: Ctx, scope: DupScope = "all"): Promise<DupCache
       };
     });
     const scopedRows = scope === "all"
-      ? rows
-      : rows.filter((r) => r.dimension === scope);
+      ? workRows
+      : workRows.filter((r) => r.dimension === scope);
     const entry: DupCacheEntry = {
       fingerprint,
       index: buildDupIndex(dupRows, scope),
@@ -206,6 +215,9 @@ async function loadDupEntry(ctx: Ctx, scope: DupScope = "all"): Promise<DupCache
         id: r.id, source: r.source, count: r.count,
         axes: JSON.parse(r.axesJson) as Axis[],
       })),
+      nonworkExcluded: rows.filter(
+        (r) => isNonwork(r) && (scope === "all" || r.dimension === scope),
+      ).length,
     };
     dupCache.set(scope, entry);
     return entry;
@@ -238,6 +250,10 @@ const itemOut = z.object({
   axes: z.array(z.enum(["body", "preg", "control"])),
   axisHits: z.record(z.string(), z.array(z.string())),
   overridden: z.boolean(),
+  // work = 作品・投稿・動画ページ, nonwork = 作者・一覧・検索ページ,
+  // unknown = URL形式から判定できないブックマーク。
+  pageKind: z.enum(["work", "nonwork", "unknown"]),
+  pageKindBasis: z.string(),
   dupScore: z.number(),
   dupBasis: z.array(z.string()),
   creator: z.string().nullable(),
@@ -280,6 +296,12 @@ function toOut(
   authorGroup?: { label: string; count: number; pos: number } | null,
 ): z.infer<typeof itemOut> {
   const info = dup?.byId.get(r.id);
+  const kind = pageKindOf(r.source, r.url, r.title);
+  // Author/listing pages are outside the repetition index, but an
+  // author page still carries its author's name in the URL/title.
+  const pageCreator = !info?.creator && kind.kind === "nonwork"
+    ? extractCreatorName(r)
+    : null;
   return {
     id: r.id, source: r.source, title: r.title, url: r.url, domain: r.domain,
     folderPath: r.folderPath, author: r.author, profile: r.profile, count: r.count,
@@ -288,11 +310,13 @@ function toOut(
     axes: JSON.parse(r.axesJson) as Axis[],
     axisHits: JSON.parse(r.axisHitsJson) as Record<string, string[]>,
     overridden: r.overridden === 1,
+    pageKind: kind.kind,
+    pageKindBasis: kind.basis,
     dupScore: info?.score ?? 0,
     dupBasis: info?.basis ?? [],
-    creator: info?.creator ?? r.author,
-    creatorBasis: info?.creatorBasis ?? null,
-    creatorUrl: info?.creatorUrl ?? null,
+    creator: info?.creator ?? pageCreator?.name ?? r.author,
+    creatorBasis: info?.creatorBasis ?? pageCreator?.basis ?? null,
+    creatorUrl: info?.creatorUrl ?? (pageCreator ? r.url : null),
     authorGroup: authorGroup ?? null,
     meta: metaOut(meta),
   };
@@ -311,6 +335,9 @@ async function getBlurThumbs(ctx: Ctx): Promise<boolean> {
 
 const dimCounts = z.object({ "2d": z.number(), "3d": z.number(), other: z.number(), total: z.number() });
 const axisCounts = z.object({ body: z.number(), preg: z.number(), control: z.number(), none: z.number() });
+const pageKindCounts = z.object({
+  work: z.number(), nonwork: z.number(), unknown: z.number(),
+});
 
 
 // Seed bookmark filter breakdown is static; judging 7,199 seed bookmarks
@@ -342,14 +369,15 @@ function bookmarkFilterStats() {
 
 export const Actions = {
   getOverview: defineAction({
-    description: "Returns aggregate counts by source, dimension (2D/3D/other) and taste axis, plus top domains and authors.",
+    description: "Returns aggregate counts by source, dimension (2D/3D/other), taste axis and bookmark page kind (work pages vs author/listing/search pages vs unknown), plus top domains and authors; author/listing pages are excluded from axis and duplicate aggregation so they are never counted as works.",
     request: z.object({}),
     response: z.object({
       bySource: z.record(z.string(), dimCounts),
       axesBySource: z.record(z.string(), axisCounts),
       axesWeightedBySource: z.record(z.string(), axisCounts),
       weightedTotalsBySource: z.record(z.string(), z.number()),
-      dupStats: z.object({ scoredItems: z.number(), totalItems: z.number() }),
+      dupStats: z.object({ scoredItems: z.number(), totalItems: z.number(), nonworkExcluded: z.number() }),
+      pageKindCounts,
       pixivTagTotal: z.number(),
       topDomains: z.array(z.object({ domain: z.string(), n: z.number(), d2: z.number(), d3: z.number(), other: z.number() })),
       topAuthors: z.array(z.object({ author: z.string(), n: z.number() })),
@@ -374,6 +402,13 @@ export const Actions = {
       dimensionSplit: z.record(z.string(), z.object({
         total: z.number(),
         bookmarkTotal: z.number(),
+        // Bookmark page-kind breakdown inside this dimension, and the
+        // domain counts split by page kind (the explore site picker
+        // follows the selected work / author-listing / unknown tab).
+        pageKindCounts,
+        domainsByKind: z.record(z.string(), z.array(z.object({
+          domain: z.string(), n: z.number(),
+        }))),
         domains: z.array(z.object({ domain: z.string(), n: z.number() })),
         topTags: z.array(z.object({ tag: z.string(), n: z.number() })),
         thumbStats: z.object({
@@ -392,7 +427,7 @@ export const Actions = {
       // action past the client's result-confirmation timeout.
       const dims = ["2d", "3d", "other"] as const;
       const [
-        dimRows, axesRows, pixivRows, domainRows, authorRows, overridden,
+        dimRows, bookmarkKindRows, pixivRows, domainRows, authorRows, overridden,
         dupEntry, thumbStats, blurThumbs, metaStats, topTags,
         splitThumbStats, splitMetaStats, splitTopTags,
       ] = await Promise.all([
@@ -400,16 +435,15 @@ export const Actions = {
           .select({ source: schema.items.source, dimension: schema.items.dimension, n: sql<number>`count(*)` })
           .from(schema.items)
           .groupBy(schema.items.source, schema.items.dimension),
+        // Bookmark page-kind scan: work vs author/listing/search vs
+        // unknown, per dimension and domain.
         db
           .select({
-            source: schema.items.source,
-            body: sql<number>`sum(case when axes_json like '%"body"%' then 1 else 0 end)`,
-            preg: sql<number>`sum(case when axes_json like '%"preg"%' then 1 else 0 end)`,
-            control: sql<number>`sum(case when axes_json like '%"control"%' then 1 else 0 end)`,
-            none: sql<number>`sum(case when axes_json = '[]' then 1 else 0 end)`,
+            dimension: schema.items.dimension, url: schema.items.url,
+            title: schema.items.title, domain: schema.items.domain,
           })
           .from(schema.items)
-          .groupBy(schema.items.source),
+          .where(eq(schema.items.source, "bookmark")),
         db
           .select({ total: sql<number>`coalesce(sum(count),0)` })
           .from(schema.items)
@@ -454,12 +488,39 @@ export const Actions = {
         cur.total += r.n;
         bySource[r.source] = cur;
       }
+      // Page-kind breakdown of bookmarks (global + per dimension) and
+      // domain counts per kind. Author/listing pages are reported
+      // separately here and excluded from the axis aggregates below.
+      const kindTotals: Record<PageKind, number> = { work: 0, nonwork: 0, unknown: 0 };
+      const kindByDim = new Map<string, Record<PageKind, number>>();
+      const domainsByDimKind = new Map<string, Map<PageKind, Map<string, number>>>();
+      for (const d of dims) {
+        kindByDim.set(d, { work: 0, nonwork: 0, unknown: 0 });
+        domainsByDimKind.set(d, new Map([
+          ["work", new Map()], ["nonwork", new Map()], ["unknown", new Map()],
+        ]));
+      }
+      for (const r of bookmarkKindRows) {
+        const kind = pageKindOf("bookmark", r.url, r.title).kind;
+        kindTotals[kind] += 1;
+        const byDim = kindByDim.get(r.dimension);
+        if (byDim) byDim[kind] += 1;
+        if (r.domain) {
+          const byDomain = domainsByDimKind.get(r.dimension)?.get(kind);
+          if (byDomain) byDomain.set(r.domain, (byDomain.get(r.domain) ?? 0) + 1);
+        }
+      }
+      // Axis counts come from the dup entry's light rows, which already
+      // exclude non-work bookmark pages.
       const axesBySource: Record<string, z.infer<typeof axisCounts>> = {};
       for (const source of ["bookshelf", "bookmark", "pixiv"] as const) {
-        const r = axesRows.find((row) => row.source === source);
-        axesBySource[source] = {
-          body: r?.body ?? 0, preg: r?.preg ?? 0, control: r?.control ?? 0, none: r?.none ?? 0,
-        };
+        const acc = { body: 0, preg: 0, control: 0, none: 0 };
+        for (const r of dupEntry.lightRows) {
+          if (r.source !== source) continue;
+          if (!r.axes.length) acc.none += 1;
+          for (const axis of r.axes) acc[axis] += 1;
+        }
+        axesBySource[source] = acc;
       }
       // Duplicate-weighted axes: each item weighs 1 + score/4 (pixiv tags
       // weigh by tag frequency, since frequency itself is the repetition).
@@ -495,7 +556,9 @@ export const Actions = {
         dupStats: {
           scoredItems: dup.stats.scoredItems,
           totalItems: dup.stats.totalItems,
+          nonworkExcluded: dupEntry.nonworkExcluded,
         },
+        pageKindCounts: kindTotals,
         pixivTagTotal: pixivRows[0]?.total ?? 0,
         topDomains: domains.slice(0, 30)
           .map((r) => ({ domain: r.domain, n: r.n, d2: r.d2, d3: r.d3, other: r.other })),
@@ -517,6 +580,15 @@ export const Actions = {
           return [d, {
             total: Object.values(bySource).reduce((sum, c) => sum + c[d], 0),
             bookmarkTotal: bySource.bookmark?.[d] ?? 0,
+            pageKindCounts: kindByDim.get(d) ?? { work: 0, nonwork: 0, unknown: 0 },
+            domainsByKind: Object.fromEntries(
+              (["work", "nonwork", "unknown"] as PageKind[]).map((kind) => [
+                kind,
+                [...(domainsByDimKind.get(d)?.get(kind) ?? new Map<string, number>())]
+                  .map(([domain, n]) => ({ domain, n }))
+                  .sort((a, b) => b.n - a.n),
+              ]),
+            ),
             domains: splitDomains,
             topTags: splitTopTags[i] ?? [],
             thumbStats: splitThumbStats[i] ?? { ok: 0, failed: 0, unchecked: 0, total: 0 },
@@ -528,13 +600,16 @@ export const Actions = {
   }),
 
   searchItems: defineAction({
-    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, axis, domain, author or metadata tag, paginated; author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked items whose author metadata can still be fetched.",
+    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis, domain, author or metadata tag, paginated; author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
     request: z.object({
       query: z.string().max(200).default(""),
       source: z.enum(["all", "bookshelf", "bookmark", "pixiv"]).default("all"),
       // The selected dimension container; items outside it never mix in.
       dimension: z.enum(["2d", "3d", "other"]).default("2d"),
       axis: z.enum(["all", "body", "preg", "control", "none"]).default("all"),
+      // Bookmark page kind tab. Bookshelf archives and pixiv tag
+      // aggregates count as the work side.
+      pageKind: z.enum(["work", "nonwork", "unknown"]).default("work"),
       domains: z.array(z.string().max(200)).max(40).default([]),
       author: z.string().max(200).default(""),
       tag: z.string().max(80).default(""),
@@ -546,6 +621,15 @@ export const Actions = {
     response: z.object({
       items: z.array(itemOut),
       total: z.number(),
+      // Counts per page kind under the same filters (before the kind
+      // tab itself), so the tab labels always show real numbers.
+      pageKindCounts,
+      // Thumbnail / metadata fetch coverage of the selected kind's
+      // filtered bookmark set (author/listing pages are not fetched).
+      fetchStats: z.object({
+        thumb: z.object({ ok: z.number(), failed: z.number(), unchecked: z.number(), total: z.number() }),
+        meta: z.object({ ok: z.number(), failed: z.number(), unchecked: z.number(), total: z.number() }),
+      }),
       // Author sort only: bookmark items in the filtered set whose
       // author is still unknown and whose metadata was never fetched.
       // The client fetches these (resolveMetadata) and re-sorts, so
@@ -589,9 +673,9 @@ export const Actions = {
       }
       const where = conds.length ? and(...conds) : undefined;
       const dup = await loadDupIndex(ctx, args.dimension);
-      if (args.sort === "dup" || args.sort === "author" || args.dupOnly || args.author) {
-        // Score order / duplicate filter need the repetition index, so the
-        // filtered set is scored and sliced in memory (~6.8k rows max).
+      {
+        // Page-kind classification, score order and the author filter
+        // all need the filtered set in memory (~6.8k rows max).
         const all = await db
           .select({ item: schema.items, meta: schema.itemMetadata })
           .from(schema.items)
@@ -603,16 +687,37 @@ export const Actions = {
             ?? dup.entityByNorm.get(args.author);
           authorIds = key ? (dup.entityItemIds.get(key) ?? new Set()) : new Set();
         }
-        const scored = all
-          .map(({ item: r, meta }) => ({ r, meta, score: dup.byId.get(r.id)?.score ?? 0 }))
+        const authorNorm = args.author && args.author !== "__unknown__"
+          ? normAuthorName(args.author)
+          : "";
+        const filtered = all
+          .map(({ item: r, meta }) => {
+            const kind = pageKindOf(r.source, r.url, r.title).kind;
+            // Author pages are outside the dup index; extract their
+            // author directly so author filtering/grouping still works
+            // on the author/listing tab.
+            const pageCreator = kind === "nonwork" ? extractCreatorName(r) : null;
+            return {
+              r, meta, kind, pageCreator,
+              score: dup.byId.get(r.id)?.score ?? 0,
+            };
+          })
           .filter((x) => !args.dupOnly || x.score > 0)
           .filter((x) => {
             if (!args.author) return true;
             if (args.author === "__unknown__") {
-              return x.r.source !== "pixiv" && !dup.byId.get(x.r.id)?.creator;
+              return x.r.source !== "pixiv"
+                && !dup.byId.get(x.r.id)?.creator
+                && !x.pageCreator;
             }
-            return authorIds?.has(x.r.id) ?? false;
+            if (authorIds?.has(x.r.id)) return true;
+            if (!x.pageCreator) return false;
+            return [x.pageCreator.name, ...x.pageCreator.aliases]
+              .some((n) => normAuthorName(n) === authorNorm);
           });
+        const kindCounts: Record<PageKind, number> = { work: 0, nonwork: 0, unknown: 0 };
+        for (const x of filtered) kindCounts[x.kind] += 1;
+        const scored = filtered.filter((x) => x.kind === args.pageKind);
         // Author-group sort: group by author entity (metadata authors
         // included via the dup index), groups ordered by how many of
         // the filtered items that author has — most-bookmarked first —
@@ -621,10 +726,15 @@ export const Actions = {
         let authorFetch = { uncheckedIds: [] as number[], uncheckedTotal: 0 };
         const groupById = new Map<number, { label: string; count: number; pos: number }>();
         if (args.sort === "author") {
+          const byId = new Map(scored.map((x) => [x.r.id, x]));
           const groupOf = (id: number) => {
             const info = dup.byId.get(id);
-            return info?.entityKey
-              ? { key: info.entityKey, label: info.creator ?? "作者不明" }
+            if (info?.entityKey) {
+              return { key: info.entityKey, label: info.creator ?? "作者不明" };
+            }
+            const pageCreator = byId.get(id)?.pageCreator;
+            return pageCreator
+              ? { key: `page:${normAuthorName(pageCreator.name)}`, label: pageCreator.name }
               : null;
           };
           const counts = new Map<string, { label: string; n: number }>();
@@ -638,9 +748,12 @@ export const Actions = {
               counts.set(g.key, cur);
             } else {
               unknownN += 1;
-              // Author still resolvable: bookmark whose page metadata
-              // was never fetched (work pages carry the author).
-              if (x.r.source === "bookmark" && !x.meta) unchecked.push(x.r.id);
+              // Author still resolvable: work bookmark whose page
+              // metadata was never fetched (work pages carry the
+              // author). Author/listing pages are never fetched.
+              if (args.pageKind === "work" && x.r.source === "bookmark" && !x.meta) {
+                unchecked.push(x.r.id);
+              }
             }
           }
           authorFetch = {
@@ -689,36 +802,44 @@ export const Actions = {
         // sort === "author" was already ordered above.
         const pageRows = scored.slice(
           args.page * args.pageSize, (args.page + 1) * args.pageSize);
+        // Fetch coverage of this tab's filtered bookmark set.
+        const bookmarkIds = scored
+          .filter((x) => x.r.source === "bookmark")
+          .map((x) => x.r.id);
+        const statusCounts = async (
+          table: typeof schema.thumbnails | typeof schema.itemMetadata,
+        ) => {
+          let ok = 0;
+          let failed = 0;
+          for (let i = 0; i < bookmarkIds.length; i += 400) {
+            const rows = await db
+              .select({ status: table.status, n: sql<number>`count(*)` })
+              .from(table)
+              .where(inArray(table.itemId, bookmarkIds.slice(i, i + 400)))
+              .groupBy(table.status);
+            for (const row of rows) {
+              if (row.status === "ok") ok += row.n;
+              else failed += row.n;
+            }
+          }
+          return {
+            ok, failed,
+            unchecked: Math.max(0, bookmarkIds.length - ok - failed),
+            total: bookmarkIds.length,
+          };
+        };
+        const [thumbFetch, metaFetch] = await Promise.all([
+          statusCounts(schema.thumbnails),
+          statusCounts(schema.itemMetadata),
+        ]);
         return {
           items: pageRows.map((x) => toOut(x.r, dup, x.meta, groupById.get(x.r.id) ?? null)),
           total: scored.length,
+          pageKindCounts: kindCounts,
+          fetchStats: { thumb: thumbFetch, meta: metaFetch },
           authorFetch,
         };
       }
-      const totalRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.items)
-        .leftJoin(schema.itemMetadata, eq(schema.itemMetadata.itemId, schema.items.id))
-        .where(where);
-      const order =
-        args.sort === "title"
-          ? [asc(schema.items.title)]
-          : args.sort === "count"
-            ? [desc(schema.items.count), asc(schema.items.title)]
-            : [asc(schema.items.source), desc(schema.items.count), asc(schema.items.title)];
-      const rows = await db
-        .select({ item: schema.items, meta: schema.itemMetadata })
-        .from(schema.items)
-        .leftJoin(schema.itemMetadata, eq(schema.itemMetadata.itemId, schema.items.id))
-        .where(where)
-        .orderBy(...order)
-        .limit(args.pageSize)
-        .offset(args.page * args.pageSize);
-      return {
-        items: rows.map(({ item, meta }) => toOut(item, dup, meta)),
-        total: totalRows[0]?.n ?? 0,
-        authorFetch: { uncheckedIds: [], uncheckedTotal: 0 },
-      };
     },
   }),
 
@@ -790,7 +911,7 @@ export const Actions = {
     },
   }),
   resolveThumbnails: defineAction({
-    description: "Returns cover thumbnails for bookmark items, fetching and caching each page's preview-image metadata (og:image etc.; hitomi/nozomi covers come from galleryinfo's first file, largest thumbnail variant; kemono covers come from the pawchive preview thumbnail of the post's first image, skipping an extreme wide-banner first candidate for the next) on first request; failures are cached with a reason.",
+    description: "Returns cover thumbnails for work/unknown bookmark items (author/listing/search pages are not fetched and return na), fetching and caching each page's preview-image metadata (og:image etc.; hitomi/nozomi covers come from galleryinfo's first file, largest thumbnail variant; kemono covers come from the pawchive preview thumbnail of the post's first image, skipping an extreme wide-banner first candidate for the next) on first request; failures are cached with a reason.",
     request: z.object({
       ids: z.array(z.number().int().positive()).max(60),
       force: z.boolean().default(false),
@@ -811,7 +932,7 @@ export const Actions = {
   }),
 
   resolveMetadata: defineAction({
-    description: "Returns page metadata (author/circle/series/tags/language/page count) for bookmark items, fetching and caching it from metadata endpoints or page meta tags on first request; failures are cached with a reason, and fetched authors/circles feed creator display, author filtering and rankings so they are never 作者不明. Page-body images are never fetched.",
+    description: "Returns page metadata (author/circle/series/tags/language/page count) for work/unknown bookmark items (author/listing/search pages are not fetched and return na), fetching and caching it from metadata endpoints or page meta tags on first request; failures are cached with a reason, and fetched authors/circles feed creator display, author filtering and rankings so they are never 作者不明. Page-body images are never fetched.",
     request: z.object({
       ids: z.array(z.number().int().positive()).max(60),
       force: z.boolean().default(false),
@@ -856,7 +977,7 @@ export const Actions = {
   }),
 
   getDuplicates: defineAction({
-    description: "Returns repetition rankings within one dimension only (2D, 3D or other): same-title groups, author/series repetition (including fetched metadata authors/circles merged with title/URL extraction), and domain+keyword repetition, with generic-template titles excluded and reported separately; nothing aggregates across dimensions.",
+    description: "Returns repetition rankings within one dimension only (2D, 3D or other): same-title groups, author/series repetition (including fetched metadata authors/circles merged with title/URL extraction), and domain+keyword repetition, with generic-template titles excluded and reported separately; author/listing/search bookmark pages are excluded from aggregation (count reported) so they are never counted as works, and nothing aggregates across dimensions.",
     request: z.object({
       dimension: z.enum(["2d", "3d", "other"]).default("2d"),
     }),
@@ -883,6 +1004,7 @@ export const Actions = {
       stats: z.object({
         totalItems: z.number(),
         scoredItems: z.number(),
+        nonworkExcluded: z.number(),
         genericTitleItems: z.number(),
         genericExamples: z.array(z.object({ title: z.string(), n: z.number() })),
         templateKeywordExample: z.object({
@@ -900,13 +1022,14 @@ export const Actions = {
     async handler(ctx, args) {
       await ensureSeeded(ctx);
       const db = ctx.db<typeof schema>();
-      const [dup, dimRows] = await Promise.all([
-        loadDupIndex(ctx, args.dimension),
+      const [dupEntry, dimRows] = await Promise.all([
+        loadDupEntry(ctx, args.dimension),
         db
           .select({ dimension: schema.items.dimension, n: sql<number>`count(*)` })
           .from(schema.items)
           .groupBy(schema.items.dimension),
       ]);
+      const dup = dupEntry.index;
       const dimensionCounts = { "2d": 0, "3d": 0, other: 0 };
       for (const r of dimRows) dimensionCounts[r.dimension] += r.n;
       return {
@@ -917,7 +1040,7 @@ export const Actions = {
         creatorGroups: args.dimension === "2d" ? dup.creatorGroups : [],
         bookmarkCreatorGroups: args.dimension === "2d" ? dup.bookmarkCreatorGroups : [],
         domainKeywordGroups: dup.domainKeywordGroups,
-        stats: dup.stats,
+        stats: { ...dup.stats, nonworkExcluded: dupEntry.nonworkExcluded },
       };
     },
   }),

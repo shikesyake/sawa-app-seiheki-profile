@@ -408,6 +408,25 @@ function extractFromTitleOrUrl(
   return null;
 }
 
+// Single-row creator extraction for rows outside the repetition index
+// (author / listing pages are excluded from aggregation, but an author
+// page still needs its author's name for display and author filtering).
+export function extractCreatorName(r: {
+  source: DupRow["source"]; title: string; url: string | null; author: string | null;
+}): { name: string; aliases: string[]; basis: string } | null {
+  const extracted = extractFromTitleOrUrl(
+    {
+      id: 0, source: r.source, dimension: "2d", title: r.title, url: r.url,
+      domain: null, author: r.author, count: null, inBookshelf: 0,
+      axes: [], axisHits: {}, metaAuthor: null, metaCircle: null,
+      metaSourceNote: null,
+    },
+    new Map(),
+  );
+  if (!extracted?.name) return null;
+  return { name: extracted.name, aliases: extracted.aliases, basis: extracted.basis };
+}
+
 // Metadata author/circle strings join several names with 、.
 function splitMetaNames(value: string | null | undefined): string[] {
   if (!value) return [];
