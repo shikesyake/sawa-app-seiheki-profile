@@ -1,0 +1,93 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f2efe8;
+  --surface: #faf8f2;
+  --surface2: #e9e4d8;
+  --text: #22202a;
+  --dim: #6f6a7a;
+  --border: #d8d2c4;
+  --accent: #6d5bd0;
+  --on-accent: #ffffff;
+  --d2: #6d5bd0;
+  --d3: #c07f2e;
+  --dother: #9a958c;
+  --axis-body: #c94f72;
+  --axis-preg: #3f9e63;
+  --axis-control: #3a84c4;
+  --radius: 10px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101014;
+    --surface: #17171e;
+    --surface2: #1f1f29;
+    --text: #ece7dd;
+    --dim: #9b96a8;
+    --border: #2b2b38;
+    --accent: #8b7cf6;
+    --on-accent: #14121f;
+    --d2: #8b7cf6;
+    --d3: #e0a458;
+    --dother: #6e6e7a;
+    --axis-body: #e06c8a;
+    --axis-preg: #6fc48a;
+    --axis-control: #5aa9e6;
+  }
+}
+
+body {
+  font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP",
+    "Yu Gothic UI", system-ui, sans-serif;
+}
+
+.mono {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+}
+
+/* Thumbnail lightbox pop-out */
+@keyframes thumb-pop {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes thumb-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.thumb-pop { animation: thumb-pop 180ms ease-out; }
+.thumb-backdrop { animation: thumb-fade 150ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .thumb-pop, .thumb-backdrop { animation: none; }
+}
