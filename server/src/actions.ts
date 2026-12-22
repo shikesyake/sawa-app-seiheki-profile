@@ -12,7 +12,7 @@ type Axis,
 type Dimension,
 } from "./classify";
 import { buildDupIndex, dupWeight, extractCreatorName, normAuthorName, type DupDimension, type DupIndex, type DupRow } from "./duplicates";
-import { resolveThumbnails, thumbnailStats } from "./thumbnails";
+import { bookshelfThumbStats, importBookshelfThumbs, resolveThumbnails, thumbnailStats } from "./thumbnails";
 import { metadataStats, resolveMetadata, topMetaTags } from "./metadata";
 import { pageKindOf, type PageKind } from "./pagekind";
 
@@ -390,6 +390,9 @@ export const Actions = {
       thumbStats: z.object({
         ok: z.number(), failed: z.number(), unchecked: z.number(), total: z.number(),
       }),
+      // Imported bookshelf covers (files live on the user's PC; covers
+      // are imported through the UI, never fetched).
+      bookshelfThumbStats: z.object({ ok: z.number(), total: z.number() }),
       blurThumbs: z.boolean(),
       metaStats: z.object({
         ok: z.number(), failed: z.number(), unchecked: z.number(), total: z.number(),
@@ -428,7 +431,7 @@ export const Actions = {
       const dims = ["2d", "3d", "other"] as const;
       const [
         dimRows, bookmarkKindRows, pixivRows, domainRows, authorRows, overridden,
-        dupEntry, thumbStats, blurThumbs, metaStats, topTags,
+        dupEntry, thumbStats, bookshelfThumbs, blurThumbs, metaStats, topTags,
         splitThumbStats, splitMetaStats, splitTopTags,
       ] = await Promise.all([
         db
@@ -474,6 +477,7 @@ export const Actions = {
           .where(eq(schema.items.overridden, 1)),
         loadDupEntry(ctx),
         thumbnailStats(ctx),
+        bookshelfThumbStats(ctx),
         getBlurThumbs(ctx),
         metadataStats(ctx),
         topMetaTags(ctx),
@@ -567,6 +571,7 @@ export const Actions = {
           .map((r) => ({ author: r.author, n: r.n })),
         overriddenCount: overridden[0]?.n ?? 0,
         thumbStats,
+        bookshelfThumbStats: bookshelfThumbs,
         blurThumbs,
         metaStats,
         topTags,
@@ -911,7 +916,7 @@ export const Actions = {
     },
   }),
   resolveThumbnails: defineAction({
-    description: "Returns cover thumbnails for work/unknown bookmark items (author/listing/search pages are not fetched and return na), fetching and caching each page's preview-image metadata (og:image etc.; hitomi/nozomi covers come from galleryinfo's first file, largest thumbnail variant; kemono covers come from the pawchive preview thumbnail of the post's first image, skipping an extreme wide-banner first candidate for the next) on first request; failures are cached with a reason.",
+    description: "Returns cover thumbnails for work/unknown bookmark items (author/listing/search pages are not fetched and return na) and imported bookshelf covers, fetching and caching each page's preview-image metadata (og:image etc.; hitomi/nozomi covers come from galleryinfo's first file, largest thumbnail variant; kemono covers come from the pawchive preview thumbnail of the post's first image, skipping an extreme wide-banner first candidate for the next; pixiv covers come from the official embed endpoint, with pixiv.cat header-only path resolution for R-18 works the embed refuses, stored as the pximg thumbnail variant) on first request; failures are cached with a reason, and checkedAt versions each cached cover for the client-side image cache.",
     request: z.object({
       ids: z.array(z.number().int().positive()).max(60),
       force: z.boolean().default(false),
@@ -922,12 +927,38 @@ export const Actions = {
         status: z.enum(["ok", "failed", "na"]),
         url: z.string().nullable(),
         reason: z.string().nullable(),
+        checkedAt: z.number().nullable(),
       })),
     }),
     async handler(ctx, args) {
       await ensureSeeded(ctx);
       const thumbs = await resolveThumbnails(ctx, args.ids, args.force);
       return { thumbs };
+    },
+  }),
+
+  importBookshelfThumbs: defineAction({
+    description: "Imports bookshelf cover thumbnails extracted on the user's PC (the archive files themselves are never uploaded): each entry's relative path (folder/archive name) is matched to a bookshelf item and the image is stored as its cover; unmatched or invalid entries are reported per entry.",
+    request: z.object({
+      entries: z.array(z.object({
+        key: z.string().min(1).max(500),
+        dataBase64: z.string().min(1).max(2_200_000),
+      })).min(1).max(24),
+    }),
+    response: z.object({
+      results: z.array(z.object({
+        key: z.string(),
+        status: z.enum(["imported", "unmatched", "invalid"]),
+        itemIds: z.array(z.number()),
+        reason: z.string().nullable(),
+      })),
+      bookshelfThumbStats: z.object({ ok: z.number(), total: z.number() }),
+    }),
+    async handler(ctx, args) {
+      await ensureSeeded(ctx);
+      const results = await importBookshelfThumbs(ctx, args.entries);
+      ctx.invalidateQueries();
+      return { results, bookshelfThumbStats: await bookshelfThumbStats(ctx) };
     },
   }),
 

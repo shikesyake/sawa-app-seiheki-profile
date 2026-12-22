@@ -11,7 +11,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { pageKindOf } from "./pagekind";
 import {
-  BROWSER_UA, fetchWithTimeout, isFetchableUrl, isTransientFailureReason,
+  BROWSER_UA, fetchPixivEmbed, fetchWithTimeout, isFetchableUrl,
+  isPixivUrl, isTransientFailureReason, pixivIllustId,
 } from "./thumbnails";
 
 export interface MetaResult {
@@ -264,8 +265,28 @@ async function genericMeta(url: URL): Promise<Outcome> {
   };
 }
 
+// --- pixiv: official embed metadata (author/title) ---
+// www.pixiv.net 403s this server (Cloudflare bot check), so the page
+// and its ajax endpoint are unreadable; embed.pixiv.net returns the
+// author name for works it serves. It refuses R-18 and other
+// restricted works ("error30"), which stay 取得不可 with that reason
+// instead of a misleading HTTP 403.
+async function pixivMeta(url: URL): Promise<Outcome> {
+  const illustId = pixivIllustId(url);
+  if (!illustId) return { ok: false, reason: "pixiv作品URLではない" };
+  const embed = await fetchPixivEmbed(illustId);
+  if (!embed) {
+    return { ok: false, reason: "pixivメタデータ取得不可（R-18・削除・非公開等）" };
+  }
+  return {
+    ok: true,
+    fields: { author: embed.user, tags: [], sourceNote: "pixiv embed" },
+  };
+}
+
 async function fetchMeta(url: URL): Promise<Outcome> {
   const host = url.hostname.replace(/^www\./, "");
+  if (host === "pixiv.net") return pixivMeta(url);
   if (host === "hitomi.la" || host === "nozomi.la") return hitomiMeta(url);
   if (["kemono.cr", "pawchive.pw"].includes(host)) {
     return kemonoMeta(url);
@@ -336,7 +357,14 @@ export async function resolveMetadata(
     }
     const hit = cachedById.get(id);
     // Cached 429/503 failures are stale by definition: refetch them.
-    if (hit && !(hit.status === "failed" && isTransientFailureReason(hit.reason))) {
+    // So are pixiv failures cached before the embed route existed
+    // (generic ページ取得失敗（HTTP 403）); new pixiv reasons are
+    // prefixed pixiv and stay cached.
+    const stalePixivFailure =
+      hit?.status === "failed" && isPixivUrl(item.url) &&
+      !(hit.reason ?? "").startsWith("pixiv");
+    if (hit && !stalePixivFailure &&
+        !(hit.status === "failed" && isTransientFailureReason(hit.reason))) {
       results.set(id, toResult(id, hit));
     } else toFetch.push({ id, url: item.url });
   }

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import { bytesToBase64, SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
 
 type Overview = ApiResponse<typeof api, "getOverview">;
@@ -61,6 +61,140 @@ const READ_RETRY = {
 // Metadata author/circle strings join several names with 、.
 const splitNames = (value: string | null | undefined): string[] =>
   (value ?? "").split("、").map((n) => n.trim()).filter(Boolean);
+
+// --- persistent thumbnail cache ---
+// Server side, a fetched/imported cover is stored once as an owned
+// blob and never re-fetched from the source site. Client side, the
+// blob endpoint's HTTP caching is not under the app's control, so
+// covers used to visibly reload on every visit. Two local layers fix
+// that: thumb results (status/url/version) in localStorage so rows
+// render instantly without waiting for the action, and the image
+// bytes themselves in IndexedDB keyed by item id + checkedAt, so a
+// re-fetch/re-import (new checkedAt) naturally replaces the copy.
+// Both layers are best-effort: any storage failure falls back to the
+// plain blob URL.
+const THUMB_RESULTS_KEY = "thumb-results-v1";
+const THUMB_RESULTS_MAX = 900;
+
+function loadThumbResults(): Record<string, Thumb> {
+  try {
+    const raw = localStorage.getItem(THUMB_RESULTS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, Thumb>) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveThumbResults(thumbs: Thumb[]): void {
+  try {
+    const store = loadThumbResults();
+    for (const t of thumbs) {
+      if (t.status === "na") delete store[String(t.id)];
+      else store[String(t.id)] = t;
+    }
+    const keys = Object.keys(store);
+    for (const k of keys.slice(0, Math.max(0, keys.length - THUMB_RESULTS_MAX))) {
+      delete store[k];
+    }
+    localStorage.setItem(THUMB_RESULTS_KEY, JSON.stringify(store));
+  } catch {
+    // Storage unavailable (private mode, quota): display still works.
+  }
+}
+
+let thumbDbPromise: Promise<IDBDatabase | null> | null = null;
+function thumbDb(): Promise<IDBDatabase | null> {
+  thumbDbPromise ??= new Promise((resolve) => {
+    try {
+      const req = indexedDB.open("thumb-image-cache", 1);
+      req.onupgradeneeded = () => { req.result.createObjectStore("blobs"); };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return thumbDbPromise;
+}
+
+async function idbThumbGet(key: string): Promise<Blob | null> {
+  const db = await thumbDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const req = db.transaction("blobs", "readonly").objectStore("blobs").get(key);
+      req.onsuccess = () => resolve(req.result instanceof Blob ? req.result : null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbThumbPut(key: string, blob: Blob): Promise<void> {
+  const db = await thumbDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const store = db.transaction("blobs", "readwrite").objectStore("blobs");
+      store.put(blob, key);
+      // Keep the cache bounded: past ~1200 covers, drop the oldest
+      // keys (key order is item id, close enough for eviction).
+      const countReq = store.count();
+      countReq.onsuccess = () => {
+        if (countReq.result > 1200) {
+          const keysReq = store.getAllKeys();
+          keysReq.onsuccess = () => {
+            for (const k of keysReq.result.slice(0, 200)) store.delete(k);
+          };
+        }
+      };
+      store.transaction.oncomplete = () => resolve();
+      store.transaction.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+// Display URL for an ok thumbnail: the IndexedDB copy when present
+// (no network at all), otherwise the blob URL while a copy is stored
+// in the background for next time.
+function useCachedThumbUrl(thumb: Thumb | undefined): string | null {
+  const url = thumb?.status === "ok" ? thumb.url : null;
+  const key = thumb?.status === "ok" && thumb.checkedAt != null
+    ? `${thumb.id}:${thumb.checkedAt}`
+    : null;
+  const [cachedUrl, setCachedUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setCachedUrl(null);
+    if (!url || !key) return;
+    let alive = true;
+    let objectUrl: string | null = null;
+    void (async () => {
+      const hit = await idbThumbGet(key);
+      if (hit) {
+        objectUrl = URL.createObjectURL(hit);
+        if (alive) setCachedUrl(objectUrl);
+        return;
+      }
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        if (blob.size > 0) await idbThumbPut(key, blob);
+      } catch {
+        // Offline or storage blocked: the direct URL still displays.
+      }
+    })();
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url, key]);
+  return cachedUrl ?? url;
+}
 
 // Author name as a link: to the author's page on the source site when
 // the server could construct one (hitomi artist/group, pawchive user,
@@ -332,7 +466,7 @@ export function App() {
         )}
         {data && split && topTab === "overview" && view === "explore" && (
           <ExploreTab mode={mode} filters={filters} setFilters={setFilters}
-            split={split}
+            split={split} bookshelfThumbStats={data.bookshelfThumbStats}
             blurAll={blurThumbs} onToggleBlur={toggleBlur} />
         )}
         {data && split && topTab === "overview" && view === "rankings" && mode === "2d" && (
@@ -552,12 +686,28 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
             探索で表示したブックマークから順に、表紙サムネイルだけを取得して保存する
             （通常はページの表紙メタデータog:image等、hitomiはgalleryinfoの先頭ファイルから
             大きい版の表紙1枚、kemonoは後釜pawchiveのプレビュー画像1枚で、
-            1枚目が横長バナー状なら2枚目を使う）。初期表示はぼかしで、タップすると拡大表示してぼかしも解除、
+            1枚目が横長バナー状なら2枚目を使う。pixivは本体ページが403で読めないため
+            公式embed経由で表紙パスを取り、R-18等でembedが返らない作品は
+            pixiv.catのヘッダだけで表紙パスを解決してpximgのサムネイル版を保存する）。
+            一度取得した表紙はアプリ側に保存して再利用し、外部サイトへ取り直さない。
+            表示側も端末内にキャッシュするので、再訪時はそのまま出る。
+            初期表示はぼかしで、タップすると拡大表示してぼかしも解除、
             画像の周りをタップで戻る。
             hitomiの作者ページや検索ページなど、作品ではないページは
             探索の別タブに分けて表紙取得の対象外にし、「取得不可」にも数えない。
             kemonoのファイル単体ページ等、作品側で表紙が取れないものだけを
-            「取得不可」として理由付きで数える。本棚とpixivタグも表紙対象外。
+            「取得不可」として理由付きで数える。pixivタグは表紙対象外。
+            hitomiのリーダーページ（途中のページ）のブックマークは、
+            タップで同じ作品の1ページ目を開く。
+          </p>
+          <p className="mono mt-3 text-sm">
+            本棚サムネイル: 取り込み済み{fmt(data.bookshelfThumbStats.ok)}件 ／
+            全{fmt(data.bookshelfThumbStats.total)}件
+          </p>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+            本棚の実ファイルはPC（D:\ech\mng）にあるため、表紙はPC側で抽出して
+            アプリに取り込む方式。探索の「本棚」タブに抽出スクリプトと取り込み口があり、
+            取り込んだ表紙はアプリに保存されて以後PCなしで表示される。
           </p>
           <p className="mono mt-3 text-sm">
             ページメタデータ: 取得済み{fmt(data.metaStats.ok)}件 ／
@@ -571,7 +721,8 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
             作者絞り込みとランキングにも入る。作者名タップで作者ページ
             （構成できないものはアプリ内の作者絞り込み）へ、タグはタップで絞り込み、検索でも当たる。
             本文ページ画像は取得しない。作者・一覧ページはメタデータ取得の対象外で、
-            取得不可にも数えない。pixiv・danbooru・rule34等は取得を弾くため取得不可になる。
+            取得不可にも数えない。pixivは公式embedから作者名だけ取る
+            （R-18等でembedが返らない作品は取得不可）。danbooru・rule34等は取得を弾くため取得不可になる。
             kemonoの項目はタイトルもボタンも既定で後釜pawchive.pw版を開き、
             pawchiveに対応が無いもの（ファイル単体ページ、pawchive側で404等）は
             ボタン表示が「pawchiveなし・kemono.crで開く」に変わってkemono.cr側を開く。
@@ -690,13 +841,14 @@ const SITE_GROUPS: { label: string; domains: string[] }[] = [
   { label: "X", domains: ["x.com", "twitter.com"] },
 ];
 
-function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur }: {
+function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, bookshelfThumbStats }: {
   mode: Dimension;
   filters: Filters;
   setFilters: (f: Filters) => void;
   split: Split;
   blurAll: boolean;
   onToggleBlur: (blur: boolean) => void;
+  bookshelfThumbStats: { ok: number; total: number };
 }) {
   const [queryDraft, setQueryDraft] = useState(filters.query);
   const [sitesOpen, setSitesOpen] = useState(false);
@@ -707,16 +859,35 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur }:
     ...READ_RETRY,
   });
   // Author/listing/search pages get no cover or metadata fetch.
+  // Bookshelf covers are imported, not fetched, but resolve through
+  // the same query so imported covers display (and cache) alike.
   const bookmarkIds = (result.data?.items ?? [])
     .filter((i) => i.source === "bookmark" && i.pageKind !== "nonwork")
     .map((i) => i.id);
+  const thumbIds = (result.data?.items ?? [])
+    .filter((i) => i.source === "bookshelf" ||
+      (i.source === "bookmark" && i.pageKind !== "nonwork"))
+    .map((i) => i.id);
   const thumbs = useQuery({
-    queryKey: ["thumbs", bookmarkIds.join(",")],
-    queryFn: () => api.resolveThumbnails({ ids: bookmarkIds, force: false }),
-    enabled: bookmarkIds.length > 0,
+    queryKey: ["thumbs", thumbIds.join(",")],
+    queryFn: () => api.resolveThumbnails({ ids: thumbIds, force: false }),
+    enabled: thumbIds.length > 0,
     staleTime: Infinity,
     retry: false,
+    // Render last visit's covers instantly from localStorage while
+    // the server confirms (and fetches anything new) in background.
+    placeholderData: () => {
+      const stored = loadThumbResults();
+      const hit = thumbIds
+        .map((id) => stored[String(id)])
+        .filter((t): t is Thumb => !!t);
+      return hit.length ? { thumbs: hit } : undefined;
+    },
   });
+  const thumbsData = thumbs.data;
+  useEffect(() => {
+    if (thumbsData && !thumbs.isPlaceholderData) saveThumbResults(thumbsData.thumbs);
+  }, [thumbsData, thumbs.isPlaceholderData]);
   const metas = useQuery({
     queryKey: ["metas", bookmarkIds.join(",")],
     queryFn: () => api.resolveMetadata({ ids: bookmarkIds, force: false }),
@@ -972,12 +1143,18 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur }:
         </label>
       </div>
 
-      {filters.pageKind === "nonwork" ? (
+      {filters.source === "bookshelf" ? (
+        <p className="mono mt-1 text-xs leading-relaxed text-[var(--dim)]">
+          本棚サムネイル: 取り込み済み{fmt(bookshelfThumbStats.ok)} ／
+          全{fmt(bookshelfThumbStats.total)}件（PC側で抽出した表紙画像を下から取り込む。
+          取り込んだ表紙はアプリに保存され、次回からそのまま表示される）
+        </p>
+      ) : filters.pageKind === "nonwork" ? (
         <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
           作者・一覧ページは表紙サムネイルとページメタデータの取得対象外
           （作品ではないので取得不可にも数えない）。
         </p>
-      ) : result.data && (
+      ) : result.data && filters.source === "bookmark" && (
         <p className="mono mt-1 text-xs leading-relaxed text-[var(--dim)]">
           表紙サムネイル: 取得済み{fmt(result.data.fetchStats.thumb.ok)} ／
           取得不可{fmt(result.data.fetchStats.thumb.failed)} ／
@@ -988,6 +1165,10 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur }:
           （現在の絞り込みのブックマーク{fmt(result.data.fetchStats.thumb.total)}件中。
           表示したページから順に取得）
         </p>
+      )}
+
+      {filters.source === "bookshelf" && (
+        <BookshelfImportPanel stats={bookshelfThumbStats} />
       )}
 
       {filters.sort === "author" && (
@@ -1059,6 +1240,262 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur }:
   );
 }
 
+// Bookshelf cover import. The archives live on the user's PC
+// (D:\ech\mng); this server cannot read them, so covers are extracted
+// on the PC (one thumbnail per archive, folder structure mirrored)
+// and picked here. The panel hands out the extraction script, then
+// downscales each picked image in the browser and uploads it in
+// batches; the server matches by relative path and stores the cover.
+const BOOKSHELF_PS_SCRIPT = [
+  "# 本棚サムネ抽出: D:\\ech\\mng のアーカイブごとに先頭画像1枚を表紙サムネとして",
+  "# スクリプトと同じ場所の thumbs フォルダへ、フォルダ構造を保って書き出す。",
+  "# 使い方: powershell -ExecutionPolicy Bypass -File .\\bookshelf-thumbs.ps1",
+  "# 任意: -Root <本棚フォルダ> -Out <出力フォルダ> -SevenZip <7z.exeのパス>",
+  "# zip/cbz は標準機能で読める。rar/7z は 7-Zip が必要（無ければスキップして数える）。",
+  "# PDF は対象外（スキップして数える）。既に書き出し済みのものは飛ばすので再実行可。",
+  "param(",
+  "  [string]$Root = 'D:\\ech\\mng',",
+  "  [string]$Out = (Join-Path $PSScriptRoot 'thumbs'),",
+  "  [string]$SevenZip = ''",
+  ")",
+  "$ErrorActionPreference = 'Continue'",
+  "Add-Type -AssemblyName System.Drawing",
+  "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+  "if (-not $SevenZip) {",
+  "  $cmd = Get-Command 7z -ErrorAction SilentlyContinue",
+  "  if ($cmd) { $SevenZip = $cmd.Source }",
+  "  elseif (Test-Path 'C:\\Program Files\\7-Zip\\7z.exe') { $SevenZip = 'C:\\Program Files\\7-Zip\\7z.exe' }",
+  "}",
+  "$imgExt = @('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')",
+  "$tmpDir = Join-Path $env:TEMP 'bookshelf-thumbs-tmp'",
+  "New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null",
+  "$done = 0; $skipped = 0; $failed = 0; $noSevenZip = 0; $pdf = 0",
+  "",
+  "function Save-Thumb([string]$Src, [string]$Dest) {",
+  "  $img = [System.Drawing.Image]::FromFile($Src)",
+  "  try {",
+  "    $scale = [Math]::Min(1.0, 640.0 / [Math]::Max($img.Width, $img.Height))",
+  "    $w = [Math]::Max(1, [int]($img.Width * $scale))",
+  "    $h = [Math]::Max(1, [int]($img.Height * $scale))",
+  "    $bmp = New-Object System.Drawing.Bitmap($w, $h)",
+  "    $g = [System.Drawing.Graphics]::FromImage($bmp)",
+  "    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
+  "    $g.DrawImage($img, 0, 0, $w, $h)",
+  "    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() |",
+  "      Where-Object { $_.MimeType -eq 'image/jpeg' }",
+  "    $params = New-Object System.Drawing.Imaging.EncoderParameters(1)",
+  "    $params.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter(",
+  "      [System.Drawing.Imaging.Encoder]::Quality, [long]82)",
+  "    New-Item -ItemType Directory -Force -Path (Split-Path $Dest) | Out-Null",
+  "    $bmp.Save($Dest, $codec, $params)",
+  "    $g.Dispose(); $bmp.Dispose()",
+  "  } finally { $img.Dispose() }",
+  "}",
+  "",
+  "function Get-FirstImageFromZip([string]$Archive, [string]$Dest) {",
+  "  $zip = [System.IO.Compression.ZipFile]::OpenRead($Archive)",
+  "  try {",
+  "    $entry = $zip.Entries |",
+  "      Where-Object { $imgExt -contains [IO.Path]::GetExtension($_.FullName).ToLower() } |",
+  "      Sort-Object FullName | Select-Object -First 1",
+  "    if (-not $entry) { return $false }",
+  "    $tmpFile = Join-Path $tmpDir ('cover' + [IO.Path]::GetExtension($entry.FullName))",
+  "    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $tmpFile, $true)",
+  "    Save-Thumb $tmpFile $Dest",
+  "    return $true",
+  "  } finally { $zip.Dispose() }",
+  "}",
+  "",
+  "function Get-FirstImageWith7z([string]$Archive, [string]$Dest) {",
+  "  $listing = & $SevenZip l -ba -slt -- $Archive 2>$null",
+  "  $paths = @($listing | Where-Object { $_ -like 'Path = *' } |",
+  "    ForEach-Object { $_.Substring(7) } |",
+  "    Where-Object { $imgExt -contains [IO.Path]::GetExtension($_).ToLower() } |",
+  "    Sort-Object)",
+  "  if ($paths.Count -eq 0) { return $false }",
+  "  Get-ChildItem $tmpDir -File | Remove-Item -Force -ErrorAction SilentlyContinue",
+  "  & $SevenZip e -y \"-o$tmpDir\" -- $Archive $paths[0] | Out-Null",
+  "  $extracted = Get-ChildItem $tmpDir -File | Select-Object -First 1",
+  "  if (-not $extracted) { return $false }",
+  "  Save-Thumb $extracted.FullName $Dest",
+  "  return $true",
+  "}",
+  "",
+  "$archives = Get-ChildItem -LiteralPath $Root -Recurse -File |",
+  "  Where-Object { $_.Extension -in '.zip', '.rar', '.7z', '.cbz', '.pdf' -and",
+  "                 $_.FullName -notlike '*\\BEASTARS\\*' }",
+  "foreach ($file in $archives) {",
+  "  if ($file.Extension -eq '.pdf') { $pdf++; continue }",
+  "  $rel = $file.FullName.Substring($Root.Length).TrimStart('\\')",
+  "  $dest = Join-Path $Out ([IO.Path]::ChangeExtension($rel, '.jpg'))",
+  "  if (Test-Path -LiteralPath $dest) { $skipped++; continue }",
+  "  try {",
+  "    $ok = $false",
+  "    if ($SevenZip) { $ok = Get-FirstImageWith7z $file.FullName $dest }",
+  "    elseif ($file.Extension -in '.zip', '.cbz') { $ok = Get-FirstImageFromZip $file.FullName $dest }",
+  "    else { $noSevenZip++; continue }",
+  "    if ($ok) { $done++ } else { $failed++ }",
+  "  } catch { $failed++ }",
+  "}",
+  "Write-Host \"抽出 $done 件 / 済みスキップ $skipped 件 / 失敗 $failed 件 / 7-Zip無しで未処理 $noSevenZip 件 / PDF対象外 $pdf 件\"",
+  "Write-Host \"出力先: $Out （このフォルダをアプリの本棚タブで選んで取り込む）\"",
+].join("\r\n");
+
+async function fileToThumbBase64(file: File): Promise<string | null> {
+  // Downscale in the browser (max 640px, JPEG) so uploads stay small
+  // and stored covers display fast; fall back to the original bytes
+  // when decoding is unavailable and the file is already small.
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const g = canvas.getContext("2d");
+    if (!g) return null;
+    g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.82));
+    if (!blob) return null;
+    return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+  } catch {
+    if (file.size > 1024 * 1024) return null;
+    return bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+  }
+}
+
+function BookshelfImportPanel({ stats }: { stats: { ok: number; total: number } }) {
+  const queryClient = useQueryClient();
+  const folderInput = useRef<HTMLInputElement>(null);
+  const filesInput = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [summary, setSummary] = useState<string | null>(null);
+  const [unmatched, setUnmatched] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const downloadScript = () => {
+    const blob = new Blob(["\uFEFF" + BOOKSHELF_PS_SCRIPT], {
+      type: "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "bookshelf-thumbs.ps1";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const importFiles = async (files: File[]) => {
+    const images = files.filter((f) =>
+      /\.(jpe?g|png|webp|gif)$/i.test(f.name) || f.type.startsWith("image/"));
+    if (!images.length) {
+      setError("画像ファイルが選ばれていない。抽出した thumbs フォルダを選んで。");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setSummary(null);
+    setUnmatched([]);
+    let imported = 0;
+    let missed = 0;
+    const missedNames: string[] = [];
+    try {
+      for (let i = 0; i < images.length; i += 12) {
+        const batch = images.slice(i, i + 12);
+        setProgress(`取り込み中… ${fmt(Math.min(i + batch.length, images.length))} / ${fmt(images.length)}`);
+        const entries: { key: string; dataBase64: string }[] = [];
+        for (const file of batch) {
+          const dataBase64 = await fileToThumbBase64(file);
+          const key = (file as File & { webkitRelativePath?: string })
+            .webkitRelativePath || file.name;
+          if (dataBase64) entries.push({ key, dataBase64 });
+          else { missed += 1; missedNames.push(key); }
+        }
+        if (!entries.length) continue;
+        const res = await api.importBookshelfThumbs({ entries });
+        for (const r of res.results) {
+          if (r.status === "imported") imported += 1;
+          else { missed += 1; missedNames.push(r.key); }
+        }
+      }
+      setSummary(
+        `取り込み ${fmt(imported)} 件 ／ 一致しなかった・読めなかった ${fmt(missed)} 件。` +
+        "取り込んだ表紙はアプリに保存され、本棚の一覧にそのまま表示される。",
+      );
+      setUnmatched(missedNames.slice(0, 10));
+      void queryClient.invalidateQueries({ queryKey: ["thumbs"] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    } catch (e) {
+      setError(`取り込みに失敗した。${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+      setProgress("");
+    }
+  };
+
+  return (
+    <section aria-label="本棚サムネイルの取り込み"
+      className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+      <h3 className="text-sm font-semibold">
+        本棚サムネイルの取り込み
+        <span className="mono ml-2 text-xs font-medium text-[var(--dim)]">
+          取り込み済み {fmt(stats.ok)} / {fmt(stats.total)} 件
+        </span>
+      </h3>
+      <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs leading-relaxed text-[var(--dim)]">
+        <li>
+          PCで抽出スクリプトを実行する（
+          <button type="button" onClick={downloadScript}
+            className="min-h-0 font-medium text-[var(--accent)] underline underline-offset-2"
+            aria-label="本棚サムネ抽出スクリプト bookshelf-thumbs.ps1 をダウンロード">
+            bookshelf-thumbs.ps1 をダウンロード
+          </button>
+          して <span className="mono">powershell -ExecutionPolicy Bypass -File .\bookshelf-thumbs.ps1</span>。
+          D:\ech\mng のアーカイブごとに先頭画像を thumbs フォルダへ書き出す。rar/7z は 7-Zip が必要）
+        </li>
+        <li>このアプリ（PCのブラウザでも可）で thumbs フォルダを選ぶ。フォルダ構造で本棚の項目と照合する</li>
+        <li>表紙はアプリ側に保存される。以後はPCなしで表示され、再取り込みで上書きできる</li>
+      </ol>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" disabled={busy}
+          onClick={() => folderInput.current?.click()}
+          className="rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-50">
+          {busy ? progress || "取り込み中…" : "thumbs フォルダを選んで取り込む"}
+        </button>
+        <button type="button" disabled={busy}
+          onClick={() => filesInput.current?.click()}
+          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-4 text-sm disabled:opacity-50">
+          画像ファイルを選ぶ
+        </button>
+      </div>
+      <input ref={folderInput} type="file" accept="image/*" multiple hidden
+        aria-label="抽出した表紙画像のフォルダを選択"
+        {...({ webkitdirectory: "" } as Record<string, string>)}
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          void importFiles(files);
+        }} />
+      <input ref={filesInput} type="file" accept="image/*" multiple hidden
+        aria-label="抽出した表紙画像ファイルを選択"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          void importFiles(files);
+        }} />
+      {summary && <p className="mt-2 text-xs leading-relaxed" role="status">{summary}</p>}
+      {unmatched.length > 0 && (
+        <p className="mono mt-1 text-xs leading-relaxed break-all text-[var(--dim)]">
+          一致しなかった例: {unmatched.join("、")}
+        </p>
+      )}
+      {error && <p className="mt-2 text-xs" role="alert">{error}</p>}
+    </section>
+  );
+}
+
 function ThumbBox({ item, thumb, blurAll }: {
   item: Item; thumb: Thumb | undefined; blurAll: boolean;
 }) {
@@ -1074,14 +1511,24 @@ function ThumbBox({ item, thumb, blurAll }: {
   });
   const boxClass =
     "relative block h-[72px] w-14 shrink-0 overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface2)] sm:h-20 sm:w-16";
+  const cachedUrl = useCachedThumbUrl(thumb);
 
-  if (item.source !== "bookmark") {
+  if (item.source === "pixiv") {
     return (
-      <span className={boxClass} role="img"
-        aria-label={item.source === "pixiv" ? "pixivタグのため表紙対象外" : "本棚のため表紙対象外"}>
+      <span className={boxClass} role="img" aria-label="pixivタグのため表紙対象外">
         <span className="flex h-full flex-col items-center justify-center gap-1 text-[var(--dim)]">
-          <span className="text-base font-bold">{item.source === "pixiv" ? "タグ" : "本棚"}</span>
+          <span className="text-base font-bold">タグ</span>
           <span className="text-[10px]">表紙対象外</span>
+        </span>
+      </span>
+    );
+  }
+  if (item.source === "bookshelf" && thumb?.status !== "ok") {
+    return (
+      <span className={boxClass} role="img" aria-label="本棚サムネイル未取り込み">
+        <span className="flex h-full flex-col items-center justify-center gap-1 text-[var(--dim)]">
+          <span className="text-base font-bold">本棚</span>
+          <span className="text-[10px]">{thumb ? "未取り込み" : "確認中…"}</span>
         </span>
       </span>
     );
@@ -1107,7 +1554,7 @@ function ThumbBox({ item, thumb, blurAll }: {
   }
   if (thumb.status === "ok" && thumb.url) {
     const blurred = blurAll && !revealed;
-    const url = thumb.url;
+    const url = cachedUrl ?? thumb.url;
     return (
       <>
         <button type="button" className={boxClass} aria-haspopup="dialog"
@@ -1115,7 +1562,7 @@ function ThumbBox({ item, thumb, blurAll }: {
             ? `${item.title} の表紙を拡大表示（ぼかしも解除）`
             : `${item.title} の表紙を拡大表示`}
           onClick={() => { setRevealed(true); setOpen(true); }}>
-          <img src={url} alt="" aria-hidden="true" loading="lazy"
+          <img src={url} alt="" aria-hidden="true" loading="lazy" decoding="async"
             className={`h-full w-full object-cover transition-[filter] ${
               blurred ? "scale-110 blur-md" : ""
             }`} />
@@ -1349,6 +1796,31 @@ function kemonoLink(item: Item, thumb: Thumb | undefined, meta: Meta | undefined
   };
 }
 
+// hitomi/nozomi reader bookmarks often point mid-work
+// (reader/<id>.html#37, doujinshi/...-<id>.html#13). Tapping one
+// opens page 1 of the same work instead; the stored URL is unchanged
+// and the row says which page the bookmark pointed at. Listing /
+// artist / search pages are untouched.
+function hitomiFirstPage(item: Item): { href: string; fromPage: number } | null {
+  if (!item.url) return null;
+  let url: URL;
+  try {
+    url = new URL(item.url);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^www\./, "");
+  if (host !== "hitomi.la" && host !== "nozomi.la") return null;
+  if (!/^\/(reader|doujinshi|manga|cg|imageset|gamecg|anime)\//.test(url.pathname)) {
+    return null;
+  }
+  const m = url.hash.match(/^#(\d+)$/);
+  const page = m ? Number(m[1]) : 0;
+  if (!page || page <= 1) return null;
+  url.hash = "1";
+  return { href: url.toString(), fromPage: page };
+}
+
 function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
   item: Item; thumb: Thumb | undefined; blurAll: boolean;
   meta: Meta | undefined; onTag: (tag: string) => void;
@@ -1382,7 +1854,8 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
     item.inBookshelf ? "本棚にもあり" : null,
   ].filter(Boolean).join(" ・ ");
   const link = kemonoLink(item, thumb, metaProp);
-  const titleHref = link?.href ?? item.url;
+  const hitomi = link ? null : hitomiFirstPage(item);
+  const titleHref = link?.href ?? hitomi?.href ?? item.url;
   const metaCreator = item.creator ? null : metaCreatorFallback(item, metaProp);
   const creator = item.creator ?? metaCreator?.name ?? null;
   const creatorBasis = item.creatorBasis ?? metaCreator?.basis ?? null;
@@ -1412,7 +1885,11 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
         <div className="min-w-0 flex-1">
           {titleHref ? (
             <a href={titleHref} target="_blank" rel="noreferrer"
-              aria-label={link ? `${item.title}（${link.missing ? "pawchiveなし・" : ""}${link.destination}で開く）` : undefined}
+              aria-label={link
+                ? `${item.title}（${link.missing ? "pawchiveなし・" : ""}${link.destination}で開く）`
+                : hitomi
+                  ? `${item.title}（hitomiの1ページ目を開く。ブックマークは${hitomi.fromPage}ページ目）`
+                  : undefined}
               className="break-words text-sm font-medium underline decoration-[var(--border)] underline-offset-2">
               {item.title || titleHref}
             </a>
@@ -1420,6 +1897,11 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
             <span className="break-words text-sm font-medium">{item.title}</span>
           )}
           <p className="mono mt-0.5 break-words text-xs text-[var(--dim)]">{meta}</p>
+          {hitomi && (
+            <p className="mt-0.5 text-xs text-[var(--dim)]">
+              hitomiリーダー{hitomi.fromPage}ページ目のブクマ → タップで1ページ目を開く
+            </p>
+          )}
           {link && (
             <p className="mt-1.5 flex flex-wrap gap-1.5">
               <a href={link.href} target="_blank" rel="noreferrer"
@@ -1583,12 +2065,9 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
         <p className="mono mt-2 text-xs leading-relaxed text-[var(--dim)]">
           反復信号あり {fmt(d.stats.scoredItems)} / {fmt(d.stats.totalItems)} 件。
           作者・一覧・検索ページ{fmt(d.stats.nonworkExcluded)}件は作品として数えず
-          この集計から除外（探索の「作者・一覧ページ」タブで確認できる）。
           URL完全重複は取り込み時に除去済みで0件。
           定型タイトル{d.stats.genericExamples.map((e) => `「${e.title}」${e.n}件`).join("・")}
-          など計{fmt(d.stats.genericTitleItems)}件はページの型であって好みではないので除外。
           {d.stats.templateKeywordExample &&
-            ` ${d.stats.templateKeywordExample.domain}×「${d.stats.templateKeywordExample.keyword}」${d.stats.templateKeywordExample.n}件もサイト定型文なので除外（ドメイン自体への反復として読む）。`}
         </p>
       </section>
 
@@ -1653,7 +2132,6 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
       <SectionTitle>ドメイン×キーワードの反復</SectionTitle>
       <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
         同じ保存先で同じ要素を繰り返しブクマしてる組み合わせ。サイト定型文の
-        キーワードは除外済み。
       </p>
       <ul className="divide-y divide-[var(--border)]">
         {d.domainKeywordGroups.map((g) => (
@@ -1750,7 +2228,6 @@ function AuthorTab({ data, split, jumpTo }: {
           <p className="mono mb-3 text-xs text-[var(--dim)]">
             作者抽出（2次元）: ブクマ {fmt(dup.data.stats.authorKnownBookmark)} 件 ／ 作者不明 {fmt(dup.data.stats.authorUnknownBookmark)} 件、
             本棚 {fmt(dup.data.stats.authorKnownBookshelf)} 件 ／ 作者フォルダなし {fmt(dup.data.stats.authorUnknownBookshelf)} 件。
-            作者・一覧・検索ページ{fmt(dup.data.stats.nonworkExcluded)}件は作品として数えず除外。
             「その他」{fmt(dup.data.dimensionCounts.other)}件は含めていない。
           </p>
           <ul className="divide-y divide-[var(--border)]">
@@ -1884,7 +2361,6 @@ function NotesTab() {
         {
           title: "重複ブックマーク自体が刺さり度の信号",
           body: [
-            "収集の仕方が「少しでも刺さったら開く・一気にブクマする」だから、重複・反復が多いものほど刺さってる、という読みをスコア化した（全体像の中の重複）。URL完全重複は取り込み時に除去済みで0件。同名タイトルの大半は「Kemono」「| Hitomi.la」みたいな定型タイトルで好みではないため除外し、サイト定型文のキーワード（jpvy×隠し撮り等）も除外している。",
             "集計は次元をまたがない。作者の反復は2次元項目だけで集計し、ドメインの反復は3次元側を中心に読む。同じ作者名が両側にあっても合算しない。",
           ],
         },
@@ -1955,9 +2431,7 @@ function NotesTab() {
           ],
         },
         {
-          title: "パイパンとピンクい質感、顔は中立",
           body: [
-            "パイパンでピンクい質感の女性器が最もえろい、という申告。顔の有無自体は中立で、顔があるからといってマイナスにはしない。検証で顔なし側の刺さり率が高く見えたのは、ドアップ構図だと顔が画面外になることの副産物として扱う。",
           ],
         },
         {
@@ -2014,7 +2488,6 @@ function NotesTab() {
         {
           title: "ブックマーク判定の限界",
           body: [
-            "ブックマークはエロ関係だけを収録している（基準と除外件数は全体像の概要に明示）。Xのブックマークはタイトルがほぼ「X」だけのため判定できず除外側に入り、Bunkrも名前や日付だけのアルバムが多く、その分は「その他」に残って2次元／3次元のどちらにも含めていない。催眠・拘束・触手がブックマークのタイトルに少ないのは動画タイトルの表記習慣の影響で、軸が弱いという意味ではない。",
             "作者抽出も当初はブックマーク445/4,511件で、残りは作者不明として明示している（取得済みメタデータの作者・サークルが増えるほど改善する）。作者集計は2次元項目だけで行い、ドメイン集計は3次元項目を中心に読む。ブックマーク先が作者ページ・一覧・検索ページのものはURLの形で分けて探索の別タブに置き、作品として数えず重複・作者・ドメイン・軸の集計から外している（判定不明は推測で寄せず別タブ）。",
           ],
         },

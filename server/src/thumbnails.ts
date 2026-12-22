@@ -1,4 +1,5 @@
-// Cover-thumbnail resolution for bookmark items.
+// Cover-thumbnail resolution for bookmark items, plus imported
+// bookshelf covers.
 //
 // Only page metadata is read (og:image / twitter:image / image_src /
 // JSON-LD thumbnail / video poster) — never the page body or gallery
@@ -11,9 +12,20 @@
 // thumbnail variant (img.pawchive.pw/thumbnail, 800px wide WebP) of the
 // post's first image file via the successor pawchive.pw API — if that
 // first candidate is an extreme wide banner, the next candidate is
-// used instead. The image bytes are downloaded once and stored as an
-// owned blob; failures are cached with a reason so the UI can count
-// and show them honestly.
+// used instead. www.pixiv.net itself answers 403 (Cloudflare bot
+// check) from this server, so pixiv covers come from the official
+// embed endpoint (embed.pixiv.net), which returns the pximg thumbnail
+// path; for works the embed refuses (R-18 etc., "error30") the pximg
+// path is resolved via pixiv.cat's x-origin-url response header (a
+// range request; the original image body is never read or stored) and
+// the c/600x1200_90 thumbnail variant is fetched from i.pximg.net
+// with a pixiv Referer (pximg 403s without one). Bookshelf covers are
+// never fetched: the files live on the user's PC, so thumbnails are
+// imported through the UI (importBookshelfThumbs) and stored the same
+// way. The image bytes are downloaded once and stored as an owned
+// blob; failures are cached with a reason so the UI can count and
+// show them honestly. Cached results carry checkedAt so the client
+// can key its own persistent image cache by item + version.
 
 import type { Ctx } from "@hatch/space-sdk";
 import { and, eq, inArray } from "drizzle-orm";
@@ -25,6 +37,10 @@ export interface ThumbResult {
   status: "ok" | "failed" | "na";
   url: string | null;
   reason: string | null;
+  // When the cached thumbnail was fetched/imported (ms epoch); the
+  // client keys its persistent image cache by id + checkedAt so a
+  // re-fetch or re-import naturally busts the old copy.
+  checkedAt: number | null;
 }
 
 const UA =
@@ -510,6 +526,120 @@ async function fetchKemonoCover(page: URL): Promise<FetchOutcome> {
   return fallback ?? { ok: false, reason: lastReason };
 }
 
+// --- pixiv: official embed endpoint, pixiv.cat path resolution for R-18 ---
+// www.pixiv.net (page and ajax alike) 403s this server behind a
+// Cloudflare bot check. embed.pixiv.net/embed.php?illust_id=<id> is
+// pixiv's own embed metadata and returns the cover's pximg thumbnail
+// path (c/150x150/img-master/..._p0_master1200.jpg) plus author/title
+// — except for R-18 and other restricted works, where it answers the
+// plain text "error30". For those, pixiv.cat/<id>.jpg resolves the
+// work and names the pximg original in its x-origin-url header; a
+// range request reads only the headers, the original body is never
+// downloaded or stored, and the cover stored here is the pximg
+// c/600x1200_90 thumbnail variant (fit within 600x1200), fetched with
+// a pixiv Referer because i.pximg.net 403s without one.
+export function isPixivUrl(raw: string): boolean {
+  try {
+    return new URL(raw).hostname.replace(/^www\./, "") === "pixiv.net";
+  } catch {
+    return false;
+  }
+}
+
+export function pixivIllustId(page: URL): string | null {
+  if (page.hostname.replace(/^www\./, "") !== "pixiv.net") return null;
+  const m = page.pathname.match(/^\/(?:en\/)?artworks\/(\d+)/) ??
+    page.pathname.match(/^\/i\/(\d+)/);
+  if (m?.[1]) return m[1];
+  if (page.pathname.endsWith("member_illust.php")) {
+    const id = page.searchParams.get("illust_id");
+    if (id && /^\d+$/.test(id)) return id;
+  }
+  return null;
+}
+
+export interface PixivEmbed {
+  img: string;
+  user: string | null;
+  userId: string | null;
+  title: string | null;
+}
+
+export async function fetchPixivEmbed(illustId: string): Promise<PixivEmbed | null> {
+  let text: string;
+  try {
+    const res = await fetchWithTimeout(
+      `https://embed.pixiv.net/embed.php?illust_id=${illustId}`,
+      PAGE_TIMEOUT_MS,
+      { "user-agent": UA, "accept-language": "ja,en;q=0.8" },
+    );
+    if (!res.ok) return null;
+    text = await res.text();
+  } catch {
+    return null;
+  }
+  // Restricted works (R-18, deleted, private) answer "error30" etc.
+  const img = text.match(/<img>([^<]+)<\/img>/)?.[1]?.trim();
+  if (!img || !/^https:\/\/i\.pximg\.net\//.test(img)) return null;
+  const field = (name: string): string | null => {
+    const v = text.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1]?.trim();
+    return v ? decodeEntities(v) : null;
+  };
+  return { img, user: field("user"), userId: field("user_id"), title: field("title") };
+}
+
+// pximg thumbnail variants of one master path, largest usable first.
+function pximgVariants(masterPath: string): string[] {
+  return ["c/600x1200_90", "c/540x540_70", "c/240x480"]
+    .map((size) => `https://i.pximg.net/${size}/${masterPath}`);
+}
+
+async function fetchPixivCover(page: URL): Promise<FetchOutcome> {
+  const illustId = pixivIllustId(page);
+  if (!illustId) return { ok: false, reason: "pixiv作品URLではない" };
+  let masterPath: string | null = null;
+  const embed = await fetchPixivEmbed(illustId);
+  if (embed) {
+    masterPath = embed.img.match(/^https:\/\/i\.pximg\.net\/c\/[^/]+\/(img-master\/.+)$/)?.[1] ?? null;
+  }
+  if (!masterPath) {
+    // Embed refused (R-18 etc.): resolve the pximg path via pixiv.cat
+    // headers only. The illust ID goes to pixiv.cat; no image body is
+    // read from it.
+    let origin: string | null = null;
+    try {
+      const res = await fetchWithTimeout(`https://pixiv.cat/${illustId}.jpg`, PAGE_TIMEOUT_MS, {
+        "user-agent": UA,
+        range: "bytes=0-0",
+      });
+      origin = res.headers.get("x-origin-url");
+      await res.body?.cancel().catch(() => undefined);
+      if (!res.ok && !origin) {
+        return {
+          ok: false,
+          reason: res.status === 404
+            ? "pixiv表紙情報なし（削除・非公開の可能性）"
+            : `pixiv表紙取得失敗（HTTP ${res.status}）`,
+        };
+      }
+    } catch {
+      return { ok: false, reason: "pixiv表紙に接続できない" };
+    }
+    const m = origin?.match(
+      /^https:\/\/i\.pximg\.net\/img-original\/(img\/.+_p0)\.(?:jpe?g|png|gif)$/i,
+    );
+    if (!m?.[1]) return { ok: false, reason: "pixiv表紙情報なし" };
+    masterPath = `img-master/${m[1]}_master1200.jpg`;
+  }
+  let lastReason = "pixiv表紙取得失敗";
+  for (const variant of pximgVariants(masterPath)) {
+    const outcome = await fetchImageBytes(variant, "https://www.pixiv.net/");
+    if (outcome.ok) return outcome;
+    lastReason = outcome.reason.replace("画像取得失敗", "pixiv表紙取得失敗");
+  }
+  return { ok: false, reason: lastReason };
+}
+
 async function fetchCoverBytes(pageUrl: string): Promise<FetchOutcome> {
   const page = isFetchableUrl(pageUrl);
   if (!page) return { ok: false, reason: "URLが取得対象外" };
@@ -518,6 +648,9 @@ async function fetchCoverBytes(pageUrl: string): Promise<FetchOutcome> {
   }
   if (isKemonoFamilyUrl(pageUrl)) {
     return fetchKemonoCover(page);
+  }
+  if (isPixivUrl(pageUrl)) {
+    return fetchPixivCover(page);
   }
 
   let imageUrl: string | null = null;
@@ -560,7 +693,7 @@ async function resolveOne(
   item: { id: number; source: string; url: string | null },
 ): Promise<ThumbResult> {
   if (item.source !== "bookmark" || !item.url) {
-    return { id: item.id, status: "na", url: null, reason: null };
+    return { id: item.id, status: "na", url: null, reason: null, checkedAt: null };
   }
   const outcome = await fetchCoverBytes(item.url);
   const db = ctx.db<typeof schema>();
@@ -569,7 +702,7 @@ async function resolveOne(
     if (isTransientFailureReason(outcome.reason)) {
       // 429/503: report the failure but leave it uncached so the next
       // view retries instead of showing 取得不可 forever.
-      return { id: item.id, status: "failed", url: null, reason: outcome.reason };
+      return { id: item.id, status: "failed", url: null, reason: outcome.reason, checkedAt: now };
     }
     await db
       .insert(schema.thumbnails)
@@ -578,7 +711,7 @@ async function resolveOne(
         target: schema.thumbnails.itemId,
         set: { status: "failed", blobKey: null, reason: outcome.reason, checkedAt: now },
       });
-    return { id: item.id, status: "failed", url: null, reason: outcome.reason };
+    return { id: item.id, status: "failed", url: null, reason: outcome.reason, checkedAt: now };
   }
   const ext = IMAGE_TYPES[outcome.contentType] ?? "jpg";
   const blobKey = `thumb/${item.id}.${ext}`;
@@ -590,7 +723,7 @@ async function resolveOne(
       target: schema.thumbnails.itemId,
       set: { status: "ok", blobKey, reason: null, checkedAt: now },
     });
-  return { id: item.id, status: "ok", url: await ctx.blobs.getUrl(blobKey), reason: null };
+  return { id: item.id, status: "ok", url: await ctx.blobs.getUrl(blobKey), reason: null, checkedAt: now };
 }
 
 export async function resolveThumbnails(
@@ -616,11 +749,28 @@ export async function resolveThumbnails(
   for (const id of uniqueIds) {
     const item = itemById.get(id);
     if (!item) {
-      results.set(id, { id, status: "na", url: null, reason: null });
+      results.set(id, { id, status: "na", url: null, reason: null, checkedAt: null });
+      continue;
+    }
+    if (item.source === "bookshelf") {
+      // Bookshelf files live on the user's PC and are never fetched;
+      // covers exist only once imported through the UI.
+      const hit = cachedById.get(id);
+      if (hit?.status === "ok" && hit.blobKey) {
+        results.set(id, {
+          id, status: "ok", url: await ctx.blobs.getUrl(hit.blobKey),
+          reason: null, checkedAt: hit.checkedAt,
+        });
+      } else {
+        results.set(id, {
+          id, status: "na", url: null,
+          reason: "本棚サムネ未取り込み", checkedAt: null,
+        });
+      }
       continue;
     }
     if (item.source !== "bookmark" || !item.url) {
-      results.set(id, { id, status: "na", url: null, reason: null });
+      results.set(id, { id, status: "na", url: null, reason: null, checkedAt: null });
       continue;
     }
     // Author / listing / search pages have no cover to identify and
@@ -628,7 +778,7 @@ export async function resolveThumbnails(
     if (pageKindOf(item.source, item.url, item.title).kind === "nonwork") {
       results.set(id, {
         id, status: "na", url: null,
-        reason: "作者・一覧ページのため表紙対象外",
+        reason: "作者・一覧ページのため表紙対象外", checkedAt: null,
       });
       continue;
     }
@@ -650,14 +800,24 @@ export async function resolveThumbnails(
       !!item.url &&
       isKemonoFamilyUrl(item.url) &&
       !/^(pawchive|ファイル単体|kemono投稿)/.test(hit.reason ?? "");
+    // Failures cached before pixiv covers came from the embed endpoint
+    // (www.pixiv.net answered ページ取得失敗（HTTP 403） / 接続できない)
+    // are stale; new pixiv failures are prefixed pixiv, so only the
+    // old ones refetch.
+    const stalePixivFailure =
+      hit?.status === "failed" &&
+      !!item.url &&
+      isPixivUrl(item.url) &&
+      !(hit.reason ?? "").startsWith("pixiv");
     const staleTransientFailure =
       hit?.status === "failed" && isTransientFailureReason(hit.reason);
-    if (hit && !staleHitomiFailure && !staleKemonoFailure && !staleTransientFailure) {
+    if (hit && !staleHitomiFailure && !staleKemonoFailure && !stalePixivFailure && !staleTransientFailure) {
       results.set(id, {
         id,
         status: hit.status,
         url: hit.status === "ok" && hit.blobKey ? await ctx.blobs.getUrl(hit.blobKey) : null,
         reason: hit.reason,
+        checkedAt: hit.checkedAt,
       });
     } else {
       toFetch.push(item);
@@ -673,7 +833,7 @@ export async function resolveThumbnails(
       try {
         results.set(item.id, await resolveOne(ctx, item));
       } catch {
-        results.set(item.id, { id: item.id, status: "failed", url: null, reason: "取得エラー" });
+        results.set(item.id, { id: item.id, status: "failed", url: null, reason: "取得エラー", checkedAt: null });
       }
     }
   }
@@ -682,7 +842,7 @@ export async function resolveThumbnails(
   );
 
   return uniqueIds.map(
-    (id) => results.get(id) ?? { id, status: "na" as const, url: null, reason: null },
+    (id) => results.get(id) ?? { id, status: "na" as const, url: null, reason: null, checkedAt: null },
   );
 }
 
@@ -714,4 +874,136 @@ export async function thumbnailStats(
     else if (r.status === "failed") failed += 1;
   }
   return { ok, failed, unchecked: Math.max(0, total - ok - failed), total };
+}
+
+// --- bookshelf covers: imported from the user's PC through the UI ---
+// The archive files themselves live on the PC (D:\ech\mng) and this
+// server cannot read them. The user extracts one cover thumbnail per
+// archive on the PC (the app hands out a PowerShell script for that)
+// and picks the resulting image folder in the app; each image is
+// matched to a bookshelf item by its relative path
+// (<folder>/<archive name>.jpg) and stored as an owned blob exactly
+// like a fetched bookmark cover.
+
+export async function bookshelfThumbStats(
+  ctx: Ctx,
+): Promise<{ ok: number; total: number }> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ status: schema.thumbnails.status })
+    .from(schema.items)
+    .leftJoin(schema.thumbnails, eq(schema.thumbnails.itemId, schema.items.id))
+    .where(eq(schema.items.source, "bookshelf"));
+  return {
+    ok: rows.filter((r) => r.status === "ok").length,
+    total: rows.length,
+  };
+}
+
+const MAX_IMPORT_BYTES = 1536 * 1024;
+
+// Matching key for one path segment or title: NFKC, tree glyphs and
+// surrounding space stripped (some seed titles carry a "│  " prefix
+// from the bookshelf tree dump), case folded.
+function normSegment(seg: string): string {
+  return seg.normalize("NFKC").replace(/^[│|]\s*/, "").trim().toLowerCase();
+}
+
+function normPathKey(raw: string): string {
+  const parts = raw.replace(/\\/g, "/").split("/").filter((p) => p && p !== ".");
+  const last = parts[parts.length - 1];
+  if (last) {
+    parts[parts.length - 1] = last.replace(/\.(jpe?g|png|webp|gif|zip|rar|7z|cbz|pdf)$/i, "");
+  }
+  return parts.map(normSegment).filter(Boolean).join("/");
+}
+
+export interface BookshelfImportEntry {
+  // Relative path of the picked image, e.g. "作者/xxx/タイトル.jpg"
+  // (a leading picked-folder segment is tolerated).
+  key: string;
+  dataBase64: string;
+}
+
+export interface BookshelfImportResult {
+  key: string;
+  status: "imported" | "unmatched" | "invalid";
+  itemIds: number[];
+  reason: string | null;
+}
+
+export async function importBookshelfThumbs(
+  ctx: Ctx,
+  entries: BookshelfImportEntry[],
+): Promise<BookshelfImportResult[]> {
+  const db = ctx.db<typeof schema>();
+  const shelf = await db
+    .select({
+      id: schema.items.id, title: schema.items.title,
+      folderPath: schema.items.folderPath,
+    })
+    .from(schema.items)
+    .where(eq(schema.items.source, "bookshelf"));
+  const byPath = new Map<string, number[]>();
+  const byTitle = new Map<string, number[]>();
+  for (const item of shelf) {
+    const pathKey = normPathKey(`${item.folderPath ?? ""}/${item.title}`);
+    byPath.set(pathKey, [...(byPath.get(pathKey) ?? []), item.id]);
+    const titleKey = normSegment(item.title);
+    byTitle.set(titleKey, [...(byTitle.get(titleKey) ?? []), item.id]);
+  }
+  const matchIds = (key: string): number[] => {
+    const full = normPathKey(key);
+    const segments = full.split("/");
+    // Exact relative path first, then drop leading segments (the
+    // picked folder's own name, a thumbs/ wrapper, …) until a path
+    // matches; a bare title matches only when it is unique.
+    for (let drop = 0; drop < segments.length; drop += 1) {
+      const hit = byPath.get(segments.slice(drop).join("/"));
+      if (hit?.length) return hit;
+    }
+    const titleHit = byTitle.get(segments[segments.length - 1] ?? "");
+    return titleHit?.length === 1 ? titleHit : [];
+  };
+
+  const results: BookshelfImportResult[] = [];
+  for (const entry of entries) {
+    const itemIds = matchIds(entry.key);
+    if (!itemIds.length) {
+      results.push({ key: entry.key, status: "unmatched", itemIds: [], reason: "本棚の項目と一致しない" });
+      continue;
+    }
+    let bytes: Uint8Array;
+    try {
+      const bin = atob(entry.dataBase64);
+      bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    } catch {
+      results.push({ key: entry.key, status: "invalid", itemIds: [], reason: "画像データが読めない" });
+      continue;
+    }
+    if (!bytes.byteLength || bytes.byteLength > MAX_IMPORT_BYTES) {
+      results.push({ key: entry.key, status: "invalid", itemIds: [], reason: "画像が大きすぎる" });
+      continue;
+    }
+    const sniffed = sniffImageType(bytes);
+    if (!sniffed || !IMAGE_TYPES[sniffed]) {
+      results.push({ key: entry.key, status: "invalid", itemIds: [], reason: "画像形式が対象外" });
+      continue;
+    }
+    const ext = IMAGE_TYPES[sniffed] ?? "jpg";
+    const now = Date.now();
+    for (const itemId of itemIds) {
+      const blobKey = `thumb/${itemId}.${ext}`;
+      await ctx.blobs.put(blobKey, bytes, { contentType: sniffed });
+      await db
+        .insert(schema.thumbnails)
+        .values({ itemId, status: "ok", blobKey, reason: null, checkedAt: now })
+        .onConflictDoUpdate({
+          target: schema.thumbnails.itemId,
+          set: { status: "ok", blobKey, reason: null, checkedAt: now },
+        });
+    }
+    results.push({ key: entry.key, status: "imported", itemIds, reason: null });
+  }
+  return results;
 }
