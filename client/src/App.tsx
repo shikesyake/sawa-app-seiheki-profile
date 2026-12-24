@@ -1014,11 +1014,32 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         {(mode === "2d"
           ? [["bookmark", "ブックマーク"], ["bookshelf", "本棚"], ["pixiv", "pixivタグ"]] as const
           : [["bookmark", "ブックマーク"]] as const).map(([k, label]) => (
-          <Chip key={k} active={filters.source === k}
-            onClick={() => set(k === "bookmark" ? { source: k } : { source: k, pageKind: "work" })}>
+          <Chip key={k} active={filters.source === k && !(k === "bookmark" && filters.domains.length > 0)}
+            onClick={() => set(k === "bookmark"
+              ? { source: k, domains: [] }
+              : { source: k, pageKind: "work" })}>
             {label}
           </Chip>
         ))}
+        {mode === "3d" && (() => {
+          // Tokyomotion sits in the source row like pixivタグ does on
+          // the 2D side: one tap narrows to its work pages (the full
+          // site picker below still multi-selects every site).
+          const n = (split.domainsByKind.work ?? [])
+            .find((d) => d.domain === "tokyomotion.net")?.n ?? 0;
+          if (n === 0) return null;
+          const active = filters.domains.length === 1 &&
+            filters.domains[0] === "tokyomotion.net";
+          return (
+            <Chip active={active}
+              onClick={() => set(active
+                ? { domains: [] }
+                : { source: "bookmark", domains: ["tokyomotion.net"], pageKind: "work" })}
+              label={`tokyomotion（${fmt(n)}件）だけを表示`}>
+              {`tokyomotion ${fmt(n)}`}
+            </Chip>
+          );
+        })()}
         <button type="button" aria-expanded={sitesOpen}
           aria-label={sitesOpen ? "サイト別絞り込みを閉じる" : "サイト別絞り込みを開く"}
           onClick={() => setSitesOpen(!sitesOpen)}

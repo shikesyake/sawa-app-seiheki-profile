@@ -19,7 +19,11 @@
 // path is resolved via pixiv.cat's x-origin-url response header (a
 // range request; the original image body is never read or stored) and
 // the c/600x1200_90 thumbnail variant is fetched from i.pximg.net
-// with a pixiv Referer (pximg 403s without one). Bookshelf covers are
+// with a pixiv Referer (pximg 403s without one). Tokyomotion video
+// pages do carry og:image, but it points at
+// cdn.tokyo-motion.net/media/videos/tmb<bucket>/<videoId>/default.jpg
+// (640x360) — per-video despite the generic-looking file name, so
+// looksGeneric exempts that path shape. Bookshelf covers are
 // never fetched: the files live on the user's PC, so thumbnails are
 // imported through the UI (importBookshelfThumbs) and stored the same
 // way. The image bytes are downloaded once and stored as an owned
@@ -214,9 +218,16 @@ function decodeEntities(s: string): string {
 }
 
 // Site-wide generic preview images (logos, default OGP cards) identify
-// nothing about the item, so they count as unavailable.
+// nothing about the item, so they count as unavailable. One exception:
+// tokyomotion (AVS script) names each video's own 640x360 thumbnail
+// default.jpg under /media/videos/tmb<bucket>/<videoId>/ on
+// cdn.tokyo-motion.net — the video ID in the path makes it per-item,
+// not a site-wide card, and it is the og:image of the video page.
 function looksGeneric(imageUrl: URL): boolean {
   const path = imageUrl.pathname.toLowerCase();
+  if (/(^|\/)media\/videos\/tmb\d+\/\d+\/default\.jpe?g$/.test(path)) {
+    return false;
+  }
   const base = path.split("/").filter(Boolean).pop() ?? "";
   if (/^(opengraph-image|og-image|ogp|og|logo|default|no[-_]?image|placeholder|favicon)/.test(base)) {
     return true;
@@ -328,14 +339,20 @@ type FetchOutcome =
 
 async function fetchImageBytes(imageUrl: string, referer: string): Promise<FetchOutcome> {
   let imgRes: Response;
-  try {
-    imgRes = await fetchWithTimeout(imageUrl, IMAGE_TIMEOUT_MS, {
-      "user-agent": UA,
-      referer,
-      accept: "image/*",
-    });
-  } catch {
-    return { ok: false, reason: "画像に接続できない" };
+  // One retry on a connection error: CDNs (tokyo-motion's included)
+  // drop the odd connection, and a cached failure would otherwise
+  // stick until the user tap-retries the placeholder.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      imgRes = await fetchWithTimeout(imageUrl, IMAGE_TIMEOUT_MS, {
+        "user-agent": UA,
+        referer,
+        accept: "image/*",
+      });
+      break;
+    } catch {
+      if (attempt >= 1) return { ok: false, reason: "画像に接続できない" };
+    }
   }
   if (!imgRes.ok) return { ok: false, reason: `画像取得失敗（HTTP ${imgRes.status}）` };
   const declared = Number(imgRes.headers.get("content-length") ?? 0);
@@ -360,6 +377,14 @@ const HITOMI_HOSTS = new Set(["hitomi.la", "nozomi.la"]);
 function isHitomiUrl(raw: string): boolean {
   try {
     return HITOMI_HOSTS.has(new URL(raw).hostname.replace(/^www\./, ""));
+  } catch {
+    return false;
+  }
+}
+
+function isTokyomotionUrl(raw: string): boolean {
+  try {
+    return new URL(raw).hostname.replace(/^www\./, "") === "tokyomotion.net";
   } catch {
     return false;
   }
@@ -684,7 +709,17 @@ async function fetchCoverBytes(pageUrl: string): Promise<FetchOutcome> {
     htmlBuf.subarray(0, MAX_HTML_BYTES),
   );
   imageUrl = extractPreviewImage(html, new URL(res.url || page.toString()));
-  if (!imageUrl) return { ok: false, reason: "表紙メタデータなし" };
+  if (!imageUrl) {
+    // Tokyomotion failures get their own prefix: failures cached with
+    // the plain reason predate the default.jpg exception above and are
+    // stale (refetched once), while new ones stay cached.
+    return {
+      ok: false,
+      reason: isTokyomotionUrl(pageUrl)
+        ? "tokyomotion表紙メタデータなし"
+        : "表紙メタデータなし",
+    };
+  }
   return fetchImageBytes(imageUrl, page.toString());
 }
 
@@ -809,9 +844,18 @@ export async function resolveThumbnails(
       !!item.url &&
       isPixivUrl(item.url) &&
       !(hit.reason ?? "").startsWith("pixiv");
+    // Failures cached before tokyomotion's per-video default.jpg was
+    // recognised as its thumbnail (reason 表紙メタデータなし on a
+    // tokyomotion URL) are stale: refetch once. New tokyomotion
+    // failures carry a tokyomotion-prefixed reason and stay cached.
+    const staleTokyomotionFailure =
+      hit?.status === "failed" &&
+      hit.reason === "表紙メタデータなし" &&
+      !!item.url &&
+      isTokyomotionUrl(item.url);
     const staleTransientFailure =
       hit?.status === "failed" && isTransientFailureReason(hit.reason);
-    if (hit && !staleHitomiFailure && !staleKemonoFailure && !stalePixivFailure && !staleTransientFailure) {
+    if (hit && !staleHitomiFailure && !staleKemonoFailure && !stalePixivFailure && !staleTokyomotionFailure && !staleTransientFailure) {
       results.set(id, {
         id,
         status: hit.status,
