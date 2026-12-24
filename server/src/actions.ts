@@ -718,7 +718,7 @@ export const Actions = {
   }),
 
   searchItems: defineAction({
-    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis, domain, author or metadata tag, paginated; author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
+    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis, domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
     request: z.object({
       query: z.string().max(200).default(""),
       source: z.enum(["all", "bookshelf", "bookmark", "pixiv"]).default("all"),
@@ -731,6 +731,8 @@ export const Actions = {
       domains: z.array(z.string().max(200)).max(40).default([]),
       author: z.string().max(200).default(""),
       tag: z.string().max(80).default(""),
+      // "count" (the removed pixiv frequency sort) is accepted only as
+      // a legacy alias and migrated to "dup" in the handler.
       sort: z.enum(["source", "title", "count", "dup", "author"]).default("source"),
       dupOnly: z.boolean().default(false),
       page: z.number().int().min(0).default(0),
@@ -759,6 +761,10 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await ensureSeeded(ctx);
+      // Legacy migration: the removed pixiv frequency sort ("count")
+      // becomes dup sort, which orders pixiv tags by frequency anyway
+      // (score = log2(frequency), frequency breaks score ties below).
+      const sort = args.sort === "count" ? "dup" : args.sort;
       const db = ctx.db<typeof schema>();
       const conds: SQL[] = [];
       if (args.source !== "all") conds.push(eq(schema.items.source, args.source));
@@ -843,7 +849,7 @@ export const Actions = {
         // no known author collect in one 作者不明 group at the end.
         let authorFetch = { uncheckedIds: [] as number[], uncheckedTotal: 0 };
         const groupById = new Map<number, { label: string; count: number; pos: number }>();
-        if (args.sort === "author") {
+        if (sort === "author") {
           const byId = new Map(scored.map((x) => [x.r.id, x]));
           const groupOf = (id: number) => {
             const info = dup.byId.get(id);
@@ -906,14 +912,16 @@ export const Actions = {
             });
           }
         }
-        if (args.sort === "dup") {
-          scored.sort((a, b) => b.score - a.score || a.r.title.localeCompare(b.r.title, "ja"));
-        } else if (args.sort === "title") {
-          scored.sort((a, b) => a.r.title.localeCompare(b.r.title, "ja"));
-        } else if (args.sort === "count") {
-          scored.sort((a, b) => (b.r.count ?? 0) - (a.r.count ?? 0)
+        if (sort === "dup") {
+          // Count breaks score ties: pixiv scores are rounded log2
+          // (frequency), so this keeps pixiv-only dup order exactly
+          // frequency order. Non-pixiv rows have no count.
+          scored.sort((a, b) => b.score - a.score
+            || (b.r.count ?? 0) - (a.r.count ?? 0)
             || a.r.title.localeCompare(b.r.title, "ja"));
-        } else if (args.sort === "source") {
+        } else if (sort === "title") {
+          scored.sort((a, b) => a.r.title.localeCompare(b.r.title, "ja"));
+        } else if (sort === "source") {
           scored.sort((a, b) =>
             a.r.source.localeCompare(b.r.source) || a.r.title.localeCompare(b.r.title, "ja"));
         }

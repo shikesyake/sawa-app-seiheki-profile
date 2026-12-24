@@ -314,7 +314,9 @@ interface Filters {
   domains: string[];
   author: string;
   tag: string;
-  sort: "source" | "title" | "count" | "dup" | "author";
+  // No pixiv-only frequency sort: pixiv tag score is log2(frequency),
+  // so pixivタグ filter + 刺さり度順 gives the same order.
+  sort: "source" | "title" | "dup" | "author";
   dupOnly: boolean;
   page: number;
 }
@@ -683,9 +685,9 @@ function OverviewTab({ data, mode, jumpTo, goDup, blurThumbs, onToggleBlur }: {
               {fmt(data.bySource.pixiv?.total ?? 0)} 種 ・ 延べ{fmt(data.pixivTagTotal)}
             </span>
           </h3>
-          <button type="button" onClick={() => jumpTo({ source: "pixiv", sort: "count" })}
+          <button type="button" onClick={() => jumpTo({ source: "pixiv", sort: "dup", dimension: "2d" })}
             className="min-h-0 text-sm font-medium text-[var(--accent)]">
-            頻度 →
+            刺さり度順 →
           </button>
         </div>
         <div className="py-3">
@@ -1151,7 +1153,6 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
             className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-[var(--text)]">
             <option value="source">ソース順</option>
             <option value="title">タイトル順</option>
-            <option value="count">頻度順（pixiv）</option>
             <option value="dup">刺さり度順（重複・反復）</option>
             {mode === "2d" && <option value="author">作者グループ順</option>}
           </select>
