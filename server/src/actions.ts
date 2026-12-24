@@ -9,6 +9,7 @@ classifyBookmark,
 classifyBookshelf,
 classifyPixivTag,
 judgeAdultBookmark,
+MINOR_AXIS_TAGS,
 type Axis,
 type Dimension,
 } from "./classify";
@@ -718,13 +719,17 @@ export const Actions = {
   }),
 
   searchItems: defineAction({
-    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis, domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
+    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis and optionally one concrete tag/keyword inside that axis (axisTag, matched against the item's stored axis reason hits; the response's axisTags lists that axis's constituent tags with counts under the other filters), domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
     request: z.object({
       query: z.string().max(200).default(""),
       source: z.enum(["all", "bookshelf", "bookmark", "pixiv"]).default("all"),
       // The selected dimension container; items outside it never mix in.
       dimension: z.enum(["2d", "3d", "other"]).default("2d"),
       axis: z.enum(["all", "d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr", "d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control", "body", "preg", "reaction", "voyeur", "control", "none"]).default("all"),
+      // One concrete tag/keyword inside the selected axis (e.g.
+      // in this axis is present"; axisTag narrows to items whose
+      // stored reason hits for that axis include this exact term.
+      axisTag: z.string().max(80).default(""),
       // Bookmark page kind tab. Bookshelf archives and pixiv tag
       // aggregates count as the work side.
       pageKind: z.enum(["work", "nonwork", "unknown"]).default("work"),
@@ -741,6 +746,10 @@ export const Actions = {
     response: z.object({
       items: z.array(itemOut),
       total: z.number(),
+      // Constituent tags/keywords of the selected axis with counts,
+      // under the other filters and the selected page-kind tab, before
+      // the axisTag filter itself (so sibling tags keep their counts).
+      axisTags: z.array(z.object({ tag: z.string(), n: z.number() })),
       // Counts per page kind under the same filters (before the kind
       // tab itself), so the tab labels always show real numbers.
       pageKindCounts,
@@ -839,9 +848,42 @@ export const Actions = {
             return [x.pageCreator.name, ...x.pageCreator.aliases]
               .some((n) => normAuthorName(n) === authorNorm);
           });
+        // Sub-filter inside the selected axis: the axis says "some
+        // attribute in here is present", the item's reason hits say
+        // which one. Counts come from the selected page-kind tab under
+        // the other filters, before axisTag itself is applied.
+        const axisSpecific = args.axis !== "all" && args.axis !== "none";
+        const axisTag = axisSpecific && !MINOR_AXIS_TAGS.has(args.axisTag.trim())
+          ? args.axisTag.trim()
+          : "";
+        const hitsOf = (x: (typeof filtered)[number]): string[] => {
+          if (!axisSpecific) return [];
+          try {
+            const hits = JSON.parse(x.r.axisHitsJson) as Record<string, string[]>;
+            return hits[args.axis] ?? [];
+          } catch {
+            return [];
+          }
+        };
+        const axisTagCounts = new Map<string, number>();
+        if (axisSpecific) {
+          for (const x of filtered) {
+            if (x.kind !== args.pageKind) continue;
+            for (const tag of new Set(hitsOf(x))) {
+              if (MINOR_AXIS_TAGS.has(tag)) continue;
+              axisTagCounts.set(tag, (axisTagCounts.get(tag) ?? 0) + 1);
+            }
+          }
+        }
+        const axisTags = [...axisTagCounts]
+          .map(([tag, n]) => ({ tag, n }))
+          .sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag, "ja"));
+        const axisFiltered = axisTag
+          ? filtered.filter((x) => hitsOf(x).includes(axisTag))
+          : filtered;
         const kindCounts: Record<PageKind, number> = { work: 0, nonwork: 0, unknown: 0 };
-        for (const x of filtered) kindCounts[x.kind] += 1;
-        const scored = filtered.filter((x) => x.kind === args.pageKind);
+        for (const x of axisFiltered) kindCounts[x.kind] += 1;
+        const scored = axisFiltered.filter((x) => x.kind === args.pageKind);
         // Author-group sort: group by author entity (metadata authors
         // included via the dup index), groups ordered by how many of
         // the filtered items that author has — most-bookmarked first —
@@ -961,6 +1003,7 @@ export const Actions = {
         return {
           items: pageRows.map((x) => toOut(x.r, dup, x.meta, groupById.get(x.r.id) ?? null)),
           total: scored.length,
+          axisTags,
           pageKindCounts: kindCounts,
           fetchStats: { thumb: thumbFetch, meta: metaFetch },
           authorFetch,

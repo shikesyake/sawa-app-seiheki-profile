@@ -118,6 +118,12 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
   ],
 };
 
+// Display filter terms.
+export const MINOR_AXIS_TAGS = new Set([
+  "ロリ", "loli", "JK", "メスガキ", "mesugaki",
+  "セーラー服", "schoolgirl uniform",
+]);
+
 export function classifyAxes(
   text: string,
   dimension: Dimension,

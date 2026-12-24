@@ -82,6 +82,11 @@ const AXES_BY_DIM: Record<Dimension, Axis[]> = {
   "3d": ["d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control"],
   other: [],
 };
+// Display filter terms.
+const MINOR_AXIS_TAGS = new Set([
+  "ロリ", "loli", "JK", "メスガキ", "mesugaki",
+  "セーラー服", "schoolgirl uniform",
+]);
 const SOURCE_LABEL: Record<string, string> = {
   bookshelf: "本棚",
   bookmark: "ブックマーク",
@@ -311,6 +316,8 @@ interface Filters {
   source: "bookshelf" | "bookmark" | "pixiv";
   pageKind: PageKind;
   axis: "all" | Axis | "none";
+  // One concrete tag/keyword inside the selected axis ("" = whole axis).
+  axisTag: string;
   domains: string[];
   author: string;
   tag: string;
@@ -321,7 +328,7 @@ interface Filters {
   page: number;
 }
 const DEFAULT_FILTERS: Filters = {
-  query: "", source: "bookmark", pageKind: "work", axis: "all",
+  query: "", source: "bookmark", pageKind: "work", axis: "all", axisTag: "",
   domains: [], author: "", tag: "", sort: "source", dupOnly: false, page: 0,
 };
 
@@ -350,7 +357,9 @@ export function App() {
     // and pixiv tags are 2D-side sources.
     setFilters((f) => ({
       ...f,
-      author: "", tag: "", domains: [], page: 0,
+      // Axis sets differ per dimension, so an axis (and its sub-tag)
+      // from the other side would only ever match nothing here.
+      author: "", tag: "", domains: [], page: 0, axis: "all", axisTag: "",
       source: next === "2d" ? f.source : "bookmark",
       sort: next === "2d" || f.sort !== "author" ? f.sort : "source",
     }));
@@ -1092,12 +1101,45 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         </div>
       )}
       <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2" role="group" aria-label="軸で絞り込み">
-        <Chip active={filters.axis === "all"} onClick={() => set({ axis: "all" })}>軸すべて</Chip>
+        <Chip active={filters.axis === "all"} onClick={() => set({ axis: "all", axisTag: "" })}>軸すべて</Chip>
         {AXES_BY_DIM[mode].map((axis) => (
-          <Chip key={axis} active={filters.axis === axis} onClick={() => set({ axis })}>{AXIS_LABEL[axis]}</Chip>
+          <Chip key={axis} active={filters.axis === axis}
+            onClick={() => set({ axis, axisTag: "" })}>{AXIS_LABEL[axis]}</Chip>
         ))}
-        <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none" })}>軸なし</Chip>
+        <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none", axisTag: "" })}>軸なし</Chip>
       </div>
+      {filters.axis !== "all" && filters.axis !== "none" && (() => {
+        // An axis alone only says "something in here is present"; this
+        // row names what, with counts under the other filters, and one
+        // tap narrows to that tag only. Hidden for 軸すべて/軸なし.
+        const axisTags = result.data?.axisTags ?? [];
+        if (!axisTags.length && !filters.axisTag) return null;
+        const selectedListed = axisTags.some((t) => t.tag === filters.axisTag);
+        return (
+          <div className="mt-1.5 flex flex-wrap gap-1.5 rounded-lg bg-[var(--surface2)] p-1.5"
+            role="group" aria-label={`${AXIS_LABEL[filters.axis]}の中のタグで絞り込み`}>
+            <Chip active={!filters.axisTag} onClick={() => set({ axisTag: "" })}
+              label={`${AXIS_LABEL[filters.axis]}全体を表示`}>
+              すべて
+            </Chip>
+            {filters.axisTag && !selectedListed && (
+              <Chip active onClick={() => set({ axisTag: "" })}
+                label={`タグ ${filters.axisTag} の絞り込みを解除`}>
+                {`${filters.axisTag} ×`}
+              </Chip>
+            )}
+            {axisTags.map(({ tag, n }) => (
+              <Chip key={tag} active={filters.axisTag === tag}
+                onClick={() => set({ axisTag: filters.axisTag === tag ? "" : tag })}
+                label={filters.axisTag === tag
+                  ? `タグ ${tag} の絞り込みを解除`
+                  : `タグ ${tag}（${fmt(n)}件）だけを表示`}>
+                {`${tag} ${fmt(n)}`}
+              </Chip>
+            ))}
+          </div>
+        );
+      })()}
       <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="重複・作者で絞り込み">
         {filters.pageKind !== "nonwork" && (
           <Chip active={filters.dupOnly} onClick={() => set({ dupOnly: !filters.dupOnly })}>
@@ -1201,6 +1243,11 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
             <ItemRow item={item}
               thumb={thumbById.get(item.id)} blurAll={blurAll}
               meta={metaById.get(item.id)}
+              activeAxis={filters.axis} activeAxisTag={filters.axisTag}
+              onAxisTag={(axis, tag) => set(
+                filters.axis === axis && filters.axisTag === tag
+                  ? { axisTag: "" }
+                  : { axis, axisTag: tag })}
               onTag={(tag) => set({ tag })}
               onAuthor={mode === "2d"
                 ? (name) => setFilters({
@@ -1804,10 +1851,12 @@ function hitomiFirstPage(item: Item): { href: string; fromPage: number } | null 
   return { href: url.toString(), fromPage: page };
 }
 
-function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
+function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, activeAxis, activeAxisTag, onAxisTag }: {
   item: Item; thumb: Thumb | undefined; blurAll: boolean;
   meta: Meta | undefined; onTag: (tag: string) => void;
   onAuthor?: (name: string) => void;
+  activeAxis: Filters["axis"]; activeAxisTag: string;
+  onAxisTag: (axis: Axis, tag: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const queryClient = useQueryClient();
@@ -1900,13 +1949,33 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
             <div className="mt-1.5 flex flex-wrap gap-1">
               {item.axes.map((axis) => {
                 const hits = item.axisHits[axis] ?? [];
-                const reason = hits.length
-                  ? hits.slice(0, 2).join("・") + (hits.length > 2 ? ` 他${hits.length - 2}` : "")
-                  : item.overridden ? "手動" : "";
+                const shown = hits.slice(0, 2);
                 return (
-                  <span key={axis} className="rounded-full border px-2 py-0.5 text-[11px] leading-4"
+                  <span key={axis}
+                    className="inline-flex flex-wrap items-center rounded-full border px-2 py-0.5 text-[11px] leading-4"
                     style={{ borderColor: AXIS_COLOR[axis], color: AXIS_COLOR[axis] }}>
-                    {AXIS_LABEL[axis]}{reason ? `：${reason}` : ""}
+                    {AXIS_LABEL[axis]}
+                    {shown.length > 0 ? "：" : item.overridden ? "：手動" : ""}
+                    {shown.map((hit, i) => (
+                      <Fragment key={hit}>
+                        {i > 0 && "・"}
+                          <span>{hit}</span>
+                        ) : (
+                          <button type="button"
+                            aria-pressed={activeAxis === axis && activeAxisTag === hit}
+                            aria-label={activeAxis === axis && activeAxisTag === hit
+                              ? `${AXIS_LABEL[axis]}のタグ ${hit} の絞り込みを解除`
+                              : `${AXIS_LABEL[axis]}のタグ ${hit} で絞り込み`}
+                            onClick={() => onAxisTag(axis, hit)}
+                            className={`min-h-0 px-0.5 py-0 underline decoration-dotted underline-offset-2 ${
+                              activeAxis === axis && activeAxisTag === hit ? "font-bold" : ""
+                            }`}>
+                            {hit}
+                          </button>
+                        )}
+                      </Fragment>
+                    ))}
+                    {hits.length > 2 && ` 他${hits.length - 2}`}
                   </span>
                 );
               })}
