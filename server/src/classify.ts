@@ -1,13 +1,56 @@
-// Classification engine: dimension (2次元 / 3次元 / その他) + three taste axes.
-// Every decision carries a human-readable basis so the UI can show *why*.
+// Classification engine: dimension (2次元 / 3次元 / その他) + taste axes
+// redesigned 2026-12-24 from the actual tag/title distribution of each
+// dimension (pixiv tag frequencies, fetched work/video page metadata
+// tags, bookmark titles, bookshelf paths) instead of three assumed
+// axes. 2D and 3D have separate axis sets; nothing is force-shared.
+//   2D distribution: pixiv おっぱい344/巨乳272/拘束186/触手169/中出し246/
+//     クリ責め108/乳首責め85/潮吹き67/断面図62; hitomi metadata big
+//     breasts74/loli70/nakadashi69/ahegao63/blowjob61/stockings50/
+//     x-ray38/bondage29/impregnation25; titles 催眠51/排卵51/姉47/
+//     メスガキ45/ギャル37/エルフ30/サキュバス29.
+//   3D distribution: titles オナニー236/隠し撮り172(jpvy定型含む)/妹157/
+//     JK139/自撮り106/配信82/巨乳75/盗撮58/素人53/自慰52/個人撮影42/
+//     素人41/診察22/羞恥21/検診19/ライブチャット18/マッサージ16/オホ声9.
+// Generic acts (blowjob/anal/group/フェラ/アナル等) and composition
+// (sole female/male) are deliberately not axes: they are everywhere
+// and say nothing about taste. Reaction words （クリ責め・クリオナ・
+// オホ声・絶頂） and voyeurism （盗撮・覗き） never imply control; the
+// control axes require an actual binding / will-overriding element.
+// "other" items get no axis: dimension unknown means axis unknown.
+// Legacy axis ids (body/preg/reaction/voyeur/control) remain valid
+// only so pre-redesign manual overrides keep displaying as saved.
 
 export type Dimension = "2d" | "3d" | "other";
-export type Axis = "body" | "preg" | "control";
+export type Axis =
+  | "d2-body" | "d2-preg" | "d2-control" | "d2-reaction" | "d2-attr"
+  | "d3-reaction" | "d3-body" | "d3-amateur" | "d3-voyeur" | "d3-attr"
+  | "d3-scenario" | "d3-control"
+  | "body" | "preg" | "reaction" | "voyeur" | "control";
+
+export const AXES_BY_DIMENSION: Record<Dimension, Axis[]> = {
+  "2d": ["d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr"],
+  "3d": ["d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control"],
+  other: [],
+};
 
 export const AXIS_LABELS: Record<Axis, string> = {
-  body: "部位・衣装",
-  preg: "孕み・排卵",
-  control: "拘束・強制・催眠",
+  "d2-body": "胸・部位・衣装",
+  "d2-preg": "孕み・排卵・体内",
+  "d2-control": "拘束・催眠・強制",
+  "d2-reaction": "部位責め・反応",
+  "d2-attr": "属性・関係",
+  "d3-reaction": "自慰・反応",
+  "d3-body": "身体・衣装",
+  "d3-amateur": "素人・個人撮影・配信",
+  "d3-voyeur": "盗撮・覗き・流出",
+  "d3-attr": "属性",
+  "d3-scenario": "診察・羞恥",
+  "d3-control": "拘束・強制・催眠",
+  body: "部位・衣装（旧）",
+  preg: "孕み・排卵（旧）",
+  reaction: "部位責め・自慰・反応（旧）",
+  voyeur: "盗撮・覗き（旧）",
+  control: "拘束・強制・催眠（旧）",
 };
 
 export interface Classification {
@@ -17,42 +60,80 @@ export interface Classification {
   axisHits: Partial<Record<Axis, string[]>>;
 }
 
-// --- axis keyword dictionaries (title + path) ---
-const AXIS_KEYWORDS: Record<Axis, string[]> = {
-  body: [
+// --- axis keyword dictionaries (title + path + metadata tags) ---
+// English entries match fetched metadata tags (hitomi etc.).
+const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
+  "d2-body": [
     "巨乳", "爆乳", "おっぱい", "オッパイ", "乳首", "ぱんつ", "パンツ", "おへそ", "腋", "脇",
     "ふともも", "太もも", "裸足", "黒スト", "ストッキング", "バニー", "水着", "ビキニ",
-    "制服", "セーラー服", "メイド", "ギャル", "お尻", "尻神様", "谷間", "陰毛", "褐色",
-    "着衣", "透け", "下着", "ランジェリー", "コスプレ", "ニーソ", "タイツ", "絶対領域",
-    "bunny", "bikini", "swimsuit", "maid", "stockings", "panties", "thigh",
+    "制服", "セーラー服", "お尻", "尻神様", "谷間", "陰毛", "褐色", "着衣", "透け",
+    "下着", "ランジェリー", "コスプレ", "ニーソ", "タイツ", "絶対領域", "眼鏡",
+    "big breasts", "stockings", "pantyhose", "hairy", "dark skin", "glasses",
+    "schoolgirl uniform", "twintails", "bunny", "bikini", "swimsuit", "panties", "thigh",
   ],
-  preg: [
+  "d2-preg": [
     "排卵", "妊娠", "孕", "子宮", "受胎", "中出し", "断面図", "妊婦", "出産", "産卵",
-    "苗床", "着床", "子作り", "危険日", "母乳", "授乳", "卵子", "精液", "射精",
+    "苗床", "着床", "子作り", "危険日", "母乳", "授乳", "卵子", "種付け",
+    "nakadashi", "impregnation", "x-ray", "stomach deformation",
     "pregnan", "creampie", "ovulation", "womb", "breeding",
   ],
-  control: [
-    "催眠", "拘束", "触手", "強制", "クリ責め", "乳首責め", "潮吹き", "調教", "堕ち",
-    "敗北", "屈服", "常識改変", "洗脳", "時間停止", "憑依", "わからせ", "命令", "操り", "操る", "操られ",
-    "凌辱", "睡姦", "睡眠姦", "盗撮", "隠し撮り", "痴漢", "レ●プ", "レイプ", "絶頂",
-    "アクメ", "オホ声", "機械姦", "感覚遮断", "アヘ", "hypnosis", "tentacle", "bondage",
-    "mind control", "forced",
+  "d2-control": [
+    "催眠", "拘束", "触手", "強制", "調教", "常識改変", "洗脳", "時間停止", "憑依",
+    "わからせ", "操り", "操る", "操られ", "凌辱", "睡姦", "睡眠姦", "機械姦", "感覚遮断",
+    "首輪", "bondage", "collar", "hypnosis", "tentacle", "mind control", "forced",
+  ],
+  "d2-reaction": [
+    "クリ責め", "乳首責め", "オナニー", "自慰", "オホ声", "潮吹き", "絶頂", "アクメ",
+    "アヘ顔", "アヘ声", "ahegao", "masturbation",
+  ],
+  "d2-attr": [
+    "メスガキ", "ギャル", "エルフ", "サキュバス", "巫女", "吸血鬼", "魔女", "メイド",
+    "姉", "妹", "ロリ", "ふたなり", "百合", "mesugaki", "loli",
+  ],
+  "d3-reaction": [
+    "オナニー", "クリオナ", "自慰", "ガチおな", "本気オナ", "オナ動画", "オホ声",
+    "潮吹き", "絶頂", "アクメ", "アヘ顔", "本気汁", "マン汁", "ひくつ", "痙攣",
+    "masturbation",
+  ],
+  "d3-body": [
+    "巨乳", "爆乳", "おっぱい", "乳首", "パイパン", "ピンク", "全裸", "ヌード",
+    "制服", "コスプレ", "水着", "下着", "タイツ", "眼鏡", "お尻", "パンツ",
+  ],
+  "d3-amateur": [
+    "素人", "個人撮影", "自撮り", "裏垢", "ハメ撮り", "配信", "ライブチャット",
+  ],
+  "d3-voyeur": [
+    "盗撮", "隠し撮り", "覗き", "のぞき", "逆さ撮り", "流出", "voyeur", "upskirt",
+  ],
+  "d3-attr": [
+    "妹", "JK", "女子大生", "OL", "姉", "ギャル", "人妻", "熟女", "ロリ", "メイド",
+  ],
+  "d3-scenario": [
+    "診察", "検診", "羞恥", "マッサージ",
+  ],
+  "d3-control": [
+    "催眠", "拘束", "強制", "調教", "常識改変", "洗脳", "凌辱", "睡姦", "睡眠姦",
+    "痴漢", "レ●プ", "レイプ", "機械姦", "感覚遮断",
+    "hypnosis", "bondage", "mind control", "forced",
   ],
 };
 
-export function classifyAxes(text: string): { axes: Axis[]; axisHits: Partial<Record<Axis, string[]>> } {
+export function classifyAxes(
+  text: string,
+  dimension: Dimension,
+): { axes: Axis[]; axisHits: Partial<Record<Axis, string[]>> } {
   const lower = text.toLowerCase();
   const axes: Axis[] = [];
   const axisHits: Partial<Record<Axis, string[]>> = {};
-  (Object.keys(AXIS_KEYWORDS) as Axis[]).forEach((axis) => {
-    const hits = AXIS_KEYWORDS[axis].filter((kw) =>
+  for (const axis of AXES_BY_DIMENSION[dimension]) {
+    const hits = (AXIS_KEYWORDS[axis] ?? []).filter((kw) =>
       /[a-z]/.test(kw) ? lower.includes(kw) : text.includes(kw),
     );
     if (hits.length) {
       axes.push(axis);
       axisHits[axis] = hits.slice(0, 6);
     }
-  });
+  }
   return { axes, axisHits };
 }
 
@@ -167,12 +248,11 @@ const SIGNALS_3D: [RegExp, string, number][] = [
 
 export function classifyBookmark(title: string, url: string): Classification {
   const domain = domainOf(url);
-  const { axes, axisHits } = classifyAxes(title);
   if (matchesDomain(domain, DOMAIN_2D)) {
-    return { dimension: "2d", dimensionBasis: `ドメイン ${domain}（2次元サイト）`, axes, axisHits };
+    return { dimension: "2d", dimensionBasis: `ドメイン ${domain}（2次元サイト）`, ...classifyAxes(title, "2d") };
   }
   if (matchesDomain(domain, DOMAIN_3D)) {
-    return { dimension: "3d", dimensionBasis: `ドメイン ${domain}（実写・動画サイト）`, axes, axisHits };
+    return { dimension: "3d", dimensionBasis: `ドメイン ${domain}（実写・動画サイト）`, ...classifyAxes(title, "3d") };
   }
   const mixed = matchesDomain(domain, DOMAIN_MIXED);
   let score2 = 0;
@@ -183,23 +263,23 @@ export function classifyBookmark(title: string, url: string): Classification {
   for (const [re, label, w] of SIGNALS_3D) if (re.test(title)) { score3 += w; hits3.push(label); }
   const hostNote = mixed ? `混在ホスト ${domain}` : `ドメイン ${domain || "不明"}`;
   if (score2 > score3 && score2 >= 1) {
-    return { dimension: "2d", dimensionBasis: `${hostNote}＋タイトル信号「${hits2.join("」「")}」`, axes, axisHits };
+    return { dimension: "2d", dimensionBasis: `${hostNote}＋タイトル信号「${hits2.join("」「")}」`, ...classifyAxes(title, "2d") };
   }
   if (score3 > score2 && score3 >= 1) {
-    return { dimension: "3d", dimensionBasis: `${hostNote}＋タイトル信号「${hits3.join("」「")}」`, axes, axisHits };
+    return { dimension: "3d", dimensionBasis: `${hostNote}＋タイトル信号「${hits3.join("」「")}」`, ...classifyAxes(title, "3d") };
   }
   return {
     dimension: "other",
     dimensionBasis: mixed
       ? `${hostNote}、タイトルから判定できず`
       : `${hostNote}、判定ルールなし`,
-    axes,
-    axisHits,
+    axes: [],
+    axisHits: {},
   };
 }
 
 export function classifyBookshelf(title: string, path: string): Classification {
-  const { axes, axisHits } = classifyAxes(`${path}/${title}`);
+  const { axes, axisHits } = classifyAxes(`${path}/${title}`, "2d");
   return {
     dimension: "2d",
     dimensionBasis: `本棚アーカイブ（${path || "ルート"}）`,
@@ -209,6 +289,6 @@ export function classifyBookshelf(title: string, path: string): Classification {
 }
 
 export function classifyPixivTag(tag: string): Classification {
-  const { axes, axisHits } = classifyAxes(tag);
+  const { axes, axisHits } = classifyAxes(tag, "2d");
   return { dimension: "2d", dimensionBasis: "pixivブックマークのタグ集計", axes, axisHits };
 }

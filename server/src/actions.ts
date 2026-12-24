@@ -1,5 +1,6 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { SEED_BOOKMARKS, SEED_BOOKSHELF } from "./seed-data";
 import {
@@ -52,11 +53,110 @@ function authorOf(path: string): string | null {
 
 let seeding: Promise<void> | null = null;
 
+// Axis taxonomy v4 (2026-12-24): axes redesigned from each dimension's
+// actual tag/title distribution with separate 2D/3D axis sets (see
+// classify.ts). Classification text is title/path plus fetched page
+// metadata tags, so a work/video page's own tags drive its axes and
+// the matched tag/keyword is stored as the reason. Existing rows are
+// reclassified once under the new taxonomy; manual overrides
+// (overridden = 1) are never touched.
+const AXIS_TAXONOMY_VERSION = "4";
+let reclassifying: Promise<void> | null = null;
+
+function axisText(
+  source: string, title: string, folderPath: string | null,
+  metaStatus: string | null, metaTagsJson: string | null,
+): string {
+  const base = source === "bookshelf" ? `${folderPath ?? ""}/${title}` : title;
+  if (metaStatus !== "ok" || !metaTagsJson) return base;
+  try {
+    const tags = JSON.parse(metaTagsJson) as string[];
+    return `${base} ${tags.join(" ")}`;
+  } catch {
+    return base;
+  }
+}
+
+// Recompute axes for non-overridden items (all, or only the given ids
+// after their metadata was fetched). Returns how many rows changed.
+async function refreshAxes(ctx: Ctx, onlyIds?: number[]): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const items = await db
+    .select({
+      id: schema.items.id, source: schema.items.source,
+      dimension: schema.items.dimension,
+      title: schema.items.title, folderPath: schema.items.folderPath,
+      axesJson: schema.items.axesJson, axisHitsJson: schema.items.axisHitsJson,
+      metaStatus: schema.itemMetadata.status,
+      metaTagsJson: schema.itemMetadata.tagsJson,
+    })
+    .from(schema.items)
+    .leftJoin(schema.itemMetadata, eq(schema.itemMetadata.itemId, schema.items.id))
+    .where(onlyIds?.length
+      ? and(eq(schema.items.overridden, 0), inArray(schema.items.id, onlyIds))
+      : eq(schema.items.overridden, 0));
+  const updates: BatchItem<"sqlite">[] = [];
+  for (const r of items) {
+    const { axes, axisHits } = classifyAxes(
+      axisText(r.source, r.title, r.folderPath, r.metaStatus, r.metaTagsJson),
+      r.dimension,
+    );
+    const axesJson = JSON.stringify(axes);
+    const axisHitsJson = JSON.stringify(axisHits);
+    if (axesJson === r.axesJson && axisHitsJson === r.axisHitsJson) continue;
+    updates.push(
+      db.update(schema.items)
+        .set({ axesJson, axisHitsJson })
+        .where(eq(schema.items.id, r.id)),
+    );
+  }
+  for (let i = 0; i < updates.length; i += 100) {
+    const chunk = updates.slice(i, i + 100);
+    const [first, ...rest] = chunk;
+    if (first) await db.batch([first, ...rest]);
+  }
+  if (updates.length) invalidateDupCache();
+  return updates.length;
+}
+
+async function ensureAxisTaxonomy(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.settings)
+    .where(eq(schema.settings.key, "axis_taxonomy_version"))
+    .limit(1);
+  if (rows[0]?.value === AXIS_TAXONOMY_VERSION) return;
+  if (reclassifying) return reclassifying;
+  reclassifying = (async () => {
+    await refreshAxes(ctx);
+    await db
+      .insert(schema.settings)
+      .values({ key: "axis_taxonomy_version", value: AXIS_TAXONOMY_VERSION })
+      .onConflictDoUpdate({
+        target: schema.settings.key,
+        set: { value: AXIS_TAXONOMY_VERSION },
+      });
+  })();
+  try {
+    await reclassifying;
+  } finally {
+    reclassifying = null;
+  }
+}
+
 async function ensureSeeded(ctx: Ctx): Promise<void> {
   const db = ctx.db<typeof schema>();
   const existing = await db.select({ n: sql<number>`count(*)` }).from(schema.items);
-  if ((existing[0]?.n ?? 0) > 0) return;
-  if (seeding) return seeding;
+  if ((existing[0]?.n ?? 0) > 0) {
+    await ensureAxisTaxonomy(ctx);
+    return;
+  }
+  if (seeding) {
+    await seeding;
+    await ensureAxisTaxonomy(ctx);
+    return;
+  }
   seeding = (async () => {
     const rows: ItemRow[] = [];
     for (const [title, path] of SEED_BOOKSHELF) {
@@ -95,6 +195,7 @@ async function ensureSeeded(ctx: Ctx): Promise<void> {
   } finally {
     seeding = null;
   }
+  await ensureAxisTaxonomy(ctx);
 }
 
 // The repetition index is rebuilt from all ~6.9k rows, which made every
@@ -106,7 +207,7 @@ type DupScope = DupDimension | "all";
 interface DupCacheEntry {
   fingerprint: string;
   index: DupIndex;
-  lightRows: { id: number; source: string; count: number | null; axes: Axis[] }[];
+  lightRows: { id: number; source: string; dimension: Dimension; count: number | null; axes: Axis[] }[];
   // Author / listing / search pages excluded from this scope's
   // aggregation so they are never counted as works.
   nonworkExcluded: number;
@@ -174,6 +275,7 @@ async function loadDupEntry(ctx: Ctx, scope: DupScope = "all"): Promise<DupCache
         metaAuthor: schema.itemMetadata.author,
         metaCircle: schema.itemMetadata.circle,
         metaSourceNote: schema.itemMetadata.sourceNote,
+        metaTagsJson: schema.itemMetadata.tagsJson,
       })
       .from(schema.items)
       .leftJoin(schema.itemMetadata, eq(schema.itemMetadata.itemId, schema.items.id));
@@ -187,7 +289,8 @@ async function loadDupEntry(ctx: Ctx, scope: DupScope = "all"): Promise<DupCache
       const axisHits: Record<string, string[]> = {};
       if (axes.length) {
         const fresh = classifyAxes(
-          r.source === "bookshelf" ? `${r.folderPath ?? ""}/${r.title}` : r.title,
+          axisText(r.source, r.title, r.folderPath, r.metaStatus, r.metaTagsJson),
+          r.dimension,
         ).axisHits;
         for (const axis of axes) {
           const hits = fresh[axis as Axis];
@@ -212,7 +315,7 @@ async function loadDupEntry(ctx: Ctx, scope: DupScope = "all"): Promise<DupCache
       fingerprint,
       index: buildDupIndex(dupRows, scope),
       lightRows: scopedRows.map((r) => ({
-        id: r.id, source: r.source, count: r.count,
+        id: r.id, source: r.source, dimension: r.dimension, count: r.count,
         axes: JSON.parse(r.axesJson) as Axis[],
       })),
       nonworkExcluded: rows.filter(
@@ -247,7 +350,7 @@ const itemOut = z.object({
   inBookshelf: z.boolean(),
   dimension: z.enum(["2d", "3d", "other"]),
   dimensionBasis: z.string(),
-  axes: z.array(z.enum(["body", "preg", "control"])),
+  axes: z.array(z.enum(["d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr", "d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control", "body", "preg", "reaction", "voyeur", "control"])),
   axisHits: z.record(z.string(), z.array(z.string())),
   overridden: z.boolean(),
   // work = 作品・投稿・動画ページ, nonwork = 作者・一覧・検索ページ,
@@ -334,7 +437,7 @@ async function getBlurThumbs(ctx: Ctx): Promise<boolean> {
 }
 
 const dimCounts = z.object({ "2d": z.number(), "3d": z.number(), other: z.number(), total: z.number() });
-const axisCounts = z.object({ body: z.number(), preg: z.number(), control: z.number(), none: z.number() });
+const axisCounts = z.record(z.string(), z.number());
 const pageKindCounts = z.object({
   work: z.number(), nonwork: z.number(), unknown: z.number(),
 });
@@ -373,9 +476,12 @@ export const Actions = {
     request: z.object({}),
     response: z.object({
       bySource: z.record(z.string(), dimCounts),
-      axesBySource: z.record(z.string(), axisCounts),
-      axesWeightedBySource: z.record(z.string(), axisCounts),
-      weightedTotalsBySource: z.record(z.string(), z.number()),
+      // Axis counts per dimension x source (2D/3D axis sets differ;
+      // never aggregated across dimensions). Keys are axis ids + none.
+      axesByDimSource: z.record(z.string(), z.record(z.string(), axisCounts)),
+      axesWeightedByDimSource: z.record(z.string(), z.record(z.string(), axisCounts)),
+      weightedTotalsByDimSource: z.record(z.string(), z.record(z.string(), z.number())),
+      totalsByDimSource: z.record(z.string(), z.record(z.string(), z.number())),
       dupStats: z.object({ scoredItems: z.number(), totalItems: z.number(), nonworkExcluded: z.number() }),
       pageKindCounts,
       pixivTagTotal: z.number(),
@@ -515,48 +621,55 @@ export const Actions = {
         }
       }
       // Axis counts come from the dup entry's light rows, which already
-      // exclude non-work bookmark pages.
-      const axesBySource: Record<string, z.infer<typeof axisCounts>> = {};
-      for (const source of ["bookshelf", "bookmark", "pixiv"] as const) {
-        const acc = { body: 0, preg: 0, control: 0, none: 0 };
-        for (const r of dupEntry.lightRows) {
-          if (r.source !== source) continue;
-          if (!r.axes.length) acc.none += 1;
-          for (const axis of r.axes) acc[axis] += 1;
-        }
-        axesBySource[source] = acc;
-      }
-      // Duplicate-weighted axes: each item weighs 1 + score/4 (pixiv tags
-      // weigh by tag frequency, since frequency itself is the repetition).
+      // exclude non-work bookmark pages. Per dimension x source: the
+      // 2D and 3D axis sets are different and never merged.
       const dup = dupEntry.index;
-      const axesWeightedBySource: Record<string, z.infer<typeof axisCounts>> = {};
-      const weightedTotalsBySource: Record<string, number> = {};
-      for (const source of ["bookshelf", "bookmark", "pixiv"] as const) {
-        const acc = { body: 0, preg: 0, control: 0, none: 0 };
-        let weightTotal = 0;
-        for (const r of dupEntry.lightRows) {
-          if (r.source !== source) continue;
-          const w = source === "pixiv"
-            ? (r.count ?? 0)
-            : dupWeight(dup.byId.get(r.id)?.score ?? 0);
-          weightTotal += w;
-          if (!r.axes.length) acc.none += w;
-          for (const axis of r.axes) acc[axis] += w;
+      const axesByDimSource: Record<string, Record<string, Record<string, number>>> = {};
+      const axesWeightedByDimSource: Record<string, Record<string, Record<string, number>>> = {};
+      const weightedTotalsByDimSource: Record<string, Record<string, number>> = {};
+      const totalsByDimSource: Record<string, Record<string, number>> = {};
+      for (const dim of dims) {
+        axesByDimSource[dim] = {};
+        axesWeightedByDimSource[dim] = {};
+        weightedTotalsByDimSource[dim] = {};
+        totalsByDimSource[dim] = {};
+        for (const source of ["bookshelf", "bookmark", "pixiv"] as const) {
+          const acc: Record<string, number> = { none: 0 };
+          const wacc: Record<string, number> = { none: 0 };
+          let weightTotal = 0;
+          let rowTotal = 0;
+          for (const r of dupEntry.lightRows) {
+            if (r.dimension !== dim || r.source !== source) continue;
+            // Duplicate-weighted: 1 + score/4 (pixiv tags weigh by
+            // tag frequency, since frequency itself is the repetition).
+            const w = source === "pixiv"
+              ? (r.count ?? 0)
+              : dupWeight(dup.byId.get(r.id)?.score ?? 0);
+            weightTotal += w;
+            rowTotal += 1;
+            if (!r.axes.length) { acc.none = (acc.none ?? 0) + 1; wacc.none = (wacc.none ?? 0) + w; }
+            for (const axis of r.axes) {
+              acc[axis] = (acc[axis] ?? 0) + 1;
+              wacc[axis] = (wacc[axis] ?? 0) + w;
+            }
+          }
+          axesByDimSource[dim][source] = acc;
+          axesWeightedByDimSource[dim][source] = Object.fromEntries(
+            Object.entries(wacc).map(([k, v]) => [k, Math.round(v)]),
+          );
+          weightedTotalsByDimSource[dim][source] = Math.round(weightTotal);
+          totalsByDimSource[dim][source] = rowTotal;
         }
-        weightedTotalsBySource[source] = Math.round(weightTotal);
-        axesWeightedBySource[source] = {
-          body: Math.round(acc.body), preg: Math.round(acc.preg),
-          control: Math.round(acc.control), none: Math.round(acc.none),
-        };
       }
       const domains = domainRows.filter(
         (r): r is typeof r & { domain: string } => !!r.domain);
       return {
         bySource,
         bookmarkFilter: bookmarkFilterStats(),
-        axesBySource,
-        axesWeightedBySource,
-        weightedTotalsBySource,
+        axesByDimSource,
+        axesWeightedByDimSource,
+        weightedTotalsByDimSource,
+        totalsByDimSource,
         dupStats: {
           scoredItems: dup.stats.scoredItems,
           totalItems: dup.stats.totalItems,
@@ -611,7 +724,7 @@ export const Actions = {
       source: z.enum(["all", "bookshelf", "bookmark", "pixiv"]).default("all"),
       // The selected dimension container; items outside it never mix in.
       dimension: z.enum(["2d", "3d", "other"]).default("2d"),
-      axis: z.enum(["all", "body", "preg", "control", "none"]).default("all"),
+      axis: z.enum(["all", "d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr", "d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control", "body", "preg", "reaction", "voyeur", "control", "none"]).default("all"),
       // Bookmark page kind tab. Bookshelf archives and pixiv tag
       // aggregates count as the work side.
       pageKind: z.enum(["work", "nonwork", "unknown"]).default("work"),
@@ -853,7 +966,7 @@ export const Actions = {
     request: z.object({
       id: z.number().int().positive(),
       dimension: z.enum(["2d", "3d", "other"]),
-      axes: z.array(z.enum(["body", "preg", "control"])).max(3),
+      axes: z.array(z.enum(["d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr", "d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control", "body", "preg", "reaction", "voyeur", "control"])).max(12),
     }),
     response: z.object({ item: itemOut }),
     async handler(ctx, args) {
@@ -863,11 +976,29 @@ export const Actions = {
       const cur = rows[0];
       if (!cur) throw new Error("項目が見つかりません");
       const basis = cur.dimensionBasis.replace(/（手動修正）$/, "") + "（手動修正）";
+      // Keep the reason chips honest under a manual override: hits are
+      // recomputed and kept only for axes the user actually selected.
+      const metaRows = await db
+        .select()
+        .from(schema.itemMetadata)
+        .where(eq(schema.itemMetadata.itemId, cur.id))
+        .limit(1);
+      const fresh = classifyAxes(
+        axisText(cur.source, cur.title, cur.folderPath,
+          metaRows[0]?.status ?? null, metaRows[0]?.tagsJson ?? null),
+        args.dimension,
+      ).axisHits;
+      const axisHits: Partial<Record<Axis, string[]>> = {};
+      for (const axis of args.axes) {
+        const hits = fresh[axis];
+        if (hits?.length) axisHits[axis] = hits;
+      }
       await db
         .update(schema.items)
         .set({
           dimension: args.dimension as Dimension,
           axesJson: JSON.stringify(args.axes),
+          axisHitsJson: JSON.stringify(axisHits),
           dimensionBasis: basis,
           overridden: 1,
         })
@@ -984,7 +1115,11 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       await ensureSeeded(ctx);
-      return { metas: await resolveMetadata(ctx, args.ids, args.force) };
+      const metas = await resolveMetadata(ctx, args.ids, args.force);
+      // Newly fetched page tags are classification input: refresh the
+      // axes of just-fetched items (manual overrides untouched).
+      if (args.ids.length) await refreshAxes(ctx, args.ids);
+      return { metas };
     },
   }),
 

@@ -6,7 +6,11 @@ import { api, type ApiResponse } from "./api";
 type Overview = ApiResponse<typeof api, "getOverview">;
 type Item = ApiResponse<typeof api, "searchItems">["items"][number];
 type Dimension = "2d" | "3d" | "other";
-type Axis = "body" | "preg" | "control";
+type Axis =
+  | "d2-body" | "d2-preg" | "d2-control" | "d2-reaction" | "d2-attr"
+  | "d3-reaction" | "d3-body" | "d3-amateur" | "d3-voyeur" | "d3-attr"
+  | "d3-scenario" | "d3-control"
+  | "body" | "preg" | "reaction" | "voyeur" | "control";
 // Bookmark page kind: work pages vs author/listing/search pages vs
 // unknown URL shape. Explore defaults to work pages only.
 type PageKind = "work" | "nonwork" | "unknown";
@@ -34,21 +38,55 @@ const DIM_COLOR: Record<Dimension, string> = {
   other: "var(--dother)",
 };
 const AXIS_LABEL: Record<Axis, string> = {
-  body: "部位・衣装",
-  preg: "孕み・排卵",
-  control: "拘束・強制・催眠",
+  "d2-body": "胸・部位・衣装",
+  "d2-preg": "孕み・排卵・体内",
+  "d2-control": "拘束・催眠・強制",
+  "d2-reaction": "部位責め・反応",
+  "d2-attr": "属性・関係",
+  "d3-reaction": "自慰・反応",
+  "d3-body": "身体・衣装",
+  "d3-amateur": "素人・個人撮影・配信",
+  "d3-voyeur": "盗撮・覗き・流出",
+  "d3-attr": "属性",
+  "d3-scenario": "診察・羞恥",
+  "d3-control": "拘束・強制・催眠",
+  body: "部位・衣装（旧）",
+  preg: "孕み・排卵（旧）",
+  reaction: "部位責め・自慰・反応（旧）",
+  voyeur: "盗撮・覗き（旧）",
+  control: "拘束・強制・催眠（旧）",
 };
 const AXIS_COLOR: Record<Axis, string> = {
+  "d2-body": "var(--axis-body)",
+  "d2-preg": "var(--axis-preg)",
+  "d2-control": "var(--axis-control)",
+  "d2-reaction": "var(--axis-reaction)",
+  "d2-attr": "var(--axis-voyeur)",
+  "d3-reaction": "var(--axis-reaction)",
+  "d3-body": "var(--axis-body)",
+  "d3-amateur": "var(--axis-preg)",
+  "d3-voyeur": "var(--axis-voyeur)",
+  "d3-attr": "var(--d3)",
+  "d3-scenario": "var(--accent)",
+  "d3-control": "var(--axis-control)",
   body: "var(--axis-body)",
   preg: "var(--axis-preg)",
+  reaction: "var(--axis-reaction)",
+  voyeur: "var(--axis-voyeur)",
   control: "var(--axis-control)",
+};
+// Axis sets are per dimension, derived from each side's tag/title
+// distribution; "other" has none (dimension unknown = axis unknown).
+const AXES_BY_DIM: Record<Dimension, Axis[]> = {
+  "2d": ["d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr"],
+  "3d": ["d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control"],
+  other: [],
 };
 const SOURCE_LABEL: Record<string, string> = {
   bookshelf: "本棚",
   bookmark: "ブックマーク",
   pixiv: "pixivタグ",
 };
-const AXES: Axis[] = ["body", "preg", "control"];
 const fmt = (n: number) => n.toLocaleString("ja-JP");
 // Read actions are idempotent; a result-confirmation timeout (the
 // "could not confirm the result" error) is usually transient, so retry
@@ -334,12 +372,10 @@ export function App() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <main className="mx-auto w-full max-w-3xl px-4 pb-10">
-        <header className="pt-5 pb-3">
-          <p className="mono text-xs text-[var(--dim)]">
-            2026-12-20/21 調査時点 ・ 本棚 / pixiv / Chromeブックマーク（2プロファイル）
-          </p>
+        <header className="flex flex-wrap items-baseline justify-between gap-x-3 pt-4 pb-2">
+          <p className="mono text-xs text-[var(--dim)]">2026-12-20/21 調査時点</p>
           {data && (
-            <p className="mono mt-1 text-xs text-[var(--dim)]">
+            <p className="mono text-xs text-[var(--dim)]">
               収録 {fmt((data.bySource.bookshelf?.total ?? 0) + (data.bySource.bookmark?.total ?? 0))} 件
               ＋ pixivタグ {fmt(data.bySource.pixiv?.total ?? 0)} 種
               {data.overriddenCount > 0 && ` ・ 手動修正 ${fmt(data.overriddenCount)} 件`}
@@ -347,40 +383,42 @@ export function App() {
           )}
         </header>
 
-        <nav aria-label="全体像とメモの切替" className="sticky top-0 z-10 -mx-4 bg-[var(--bg)] px-4 py-2">
-          <div className="flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1">
-            {(
-              [
-                ["overview", "全体像"],
-                ["notes", "メモ"],
-              ] as [TopTab, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={topTab === key}
-                onClick={() => setTopTab(key)}
-                className={`flex-1 rounded-lg px-1 text-sm font-semibold whitespace-nowrap ${
-                  topTab === key
-                    ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                    : "text-[var(--dim)]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {topTab === "overview" && (
-            <>
-              <div className="mt-2 flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
+        <nav aria-label="表示切替" className="sticky top-0 z-10 -mx-4 bg-[var(--bg)] px-4 py-2">
+          <div className="flex gap-2">
+            <div className="flex flex-1 gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
+              role="group" aria-label="全体像とメモの切替">
+              {(
+                [
+                  ["overview", "全体像"],
+                  ["notes", "メモ"],
+                ] as [TopTab, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={topTab === key}
+                  onClick={() => setTopTab(key)}
+                  className={`flex-1 rounded-lg px-1 text-sm font-semibold whitespace-nowrap ${
+                    topTab === key
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "text-[var(--dim)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {topTab === "overview" && (
+              <div className="flex flex-[1.4] gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
                 role="group" aria-label="2次元と3次元の切替">
-                {(["2d", "3d"] as Dimension[]).map((d) => (
+                {(["2d", "3d", "other"] as Dimension[]).map((d) => (
                   <button
                     key={d}
                     type="button"
                     aria-pressed={mode === d}
-                    aria-label={`${DIM_LABEL[d]}に切り替え`}
+                    aria-label={d === "other"
+                      ? `その他（未分離）${fmt(dimCount(d))}件を確認する`
+                      : `${DIM_LABEL[d]}に切り替え`}
                     onClick={() => switchMode(d)}
                     className={`flex-1 rounded-lg px-1 text-sm font-bold whitespace-nowrap ${
                       mode === d ? "text-black/75" : "text-[var(--dim)]"
@@ -388,69 +426,44 @@ export function App() {
                     style={mode === d ? { background: DIM_COLOR[d] } : undefined}
                   >
                     {DIM_LABEL[d]}
-                    {data && (
-                      <span className="mono ml-1.5 text-xs font-medium opacity-80">
-                        {fmt(dimCount(d))}件
-                      </span>
-                    )}
                   </button>
                 ))}
               </div>
-              <div className="mt-2 flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
-                role="group" aria-label="全体像の中の表示切替">
-                {(
-                  [
-                    ["summary", "概要"],
-                    ["explore", "探索"],
-                    ["dup", "重複"],
-                    ...(mode === "2d"
-                      ? [["rankings", "作者"] as [View, string]]
-                      : mode === "3d"
-                        ? [["rankings", "ドメイン"] as [View, string]]
-                        : []),
-                  ] as [View, string][]
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={view === key}
-                    onClick={() => setView(key)}
-                    className={`flex-1 rounded-lg px-1 text-[13px] font-medium whitespace-nowrap sm:text-sm ${
-                      view === key
-                        ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                        : "text-[var(--dim)]"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </>
+            )}
+          </div>
+
+          {topTab === "overview" && (
+            <div className="mt-2 flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
+              role="group" aria-label="全体像の中の表示切替">
+              {(
+                [
+                  ["summary", "概要"],
+                  ["explore", "探索"],
+                  ["dup", "重複"],
+                  ...(mode === "2d"
+                    ? [["rankings", "作者"] as [View, string]]
+                    : mode === "3d"
+                      ? [["rankings", "ドメイン"] as [View, string]]
+                      : []),
+                ] as [View, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={view === key}
+                  onClick={() => setView(key)}
+                  className={`flex-1 rounded-lg px-1 text-[13px] font-medium whitespace-nowrap sm:text-sm ${
+                    view === key
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "text-[var(--dim)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           )}
         </nav>
-
-        {topTab === "overview" && data && (
-          <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
-            {mode === "other" ? (
-              <>
-                「その他」（未分離）{fmt(dimCount("other"))}件を表示中。2次元／3次元の
-                どちらにも含めていない。分類を修正すると該当する次元側へ移る。
-              </>
-            ) : (
-              <>
-                探索・重複・{mode === "2d" ? "作者" : "ドメイン"}は{DIM_LABEL[mode]}専用で、
-                次元をまたいで合算しない。「その他」{fmt(dimCount("other"))}件は
-                どちらにも含めていない（
-                <button type="button" onClick={() => { switchMode("other"); setView("explore"); }}
-                  className="min-h-0 font-medium text-[var(--accent)] underline underline-offset-2"
-                  aria-label="その他（未分離）の項目を確認する">
-                  その他を確認
-                </button>
-                ）。
-              </>
-            )}
-          </p>
-        )}
 
         {overview.isPending && <p className="py-16 text-center text-sm text-[var(--dim)]">読み込み中…（初回は分類して取り込みます）</p>}
         {overview.error && (
@@ -458,7 +471,7 @@ export function App() {
             onRetry={() => void overview.refetch()} retrying={overview.isFetching} />
         )}
         {data && topTab === "overview" && view === "summary" && (
-          <OverviewTab data={data} jumpTo={jumpTo} goDup={() => setView("dup")}
+          <OverviewTab data={data} mode={mode} jumpTo={jumpTo} goDup={() => setView("dup")}
             blurThumbs={blurThumbs} onToggleBlur={toggleBlur} />
         )}
         {data && topTab === "overview" && view === "dup" && (
@@ -518,35 +531,50 @@ function DimLegend({ counts }: { counts: Record<Dimension, number> }) {
   );
 }
 
-function AxisBars({ counts, total }: { counts: { body: number; preg: number; control: number; none: number }; total: number }) {
-  const max = Math.max(counts.body, counts.preg, counts.control, 1);
+function AxisBars({ axes, counts, total }: {
+  axes: Axis[]; counts: Record<string, number>; total: number;
+}) {
+  const max = Math.max(...axes.map((a) => counts[a] ?? 0), 1);
   return (
     <div className="space-y-1.5">
-      {AXES.map((axis) => (
+      {axes.map((axis) => (
         <div key={axis} className="flex items-center gap-2 text-xs">
-          <span className="w-24 shrink-0 text-[var(--dim)]">{AXIS_LABEL[axis]}</span>
+          <span className="w-[7.5rem] shrink-0 text-[var(--dim)]">{AXIS_LABEL[axis]}</span>
           <div className="h-3.5 flex-1 overflow-hidden rounded bg-[var(--surface2)]">
-            <div className="h-full rounded" style={{ width: `${(counts[axis] / max) * 100}%`, background: AXIS_COLOR[axis] }} />
+            <div className="h-full rounded" style={{ width: `${((counts[axis] ?? 0) / max) * 100}%`, background: AXIS_COLOR[axis] }} />
           </div>
-          <span className="mono w-16 shrink-0 text-right">
-            {fmt(counts[axis])}
-            <span className="text-[var(--dim)]"> ({total ? Math.round((counts[axis] / total) * 100) : 0}%)</span>
+          <span className="mono w-20 shrink-0 text-right whitespace-nowrap">
+            {fmt(counts[axis] ?? 0)}
+            <span className="text-[var(--dim)]"> ({total ? Math.round(((counts[axis] ?? 0) / total) * 100) : 0}%)</span>
           </span>
         </div>
       ))}
-      <p className="mono text-right text-xs text-[var(--dim)]">軸なし {fmt(counts.none)}</p>
+      <p className="mono text-right text-xs text-[var(--dim)]">軸なし {fmt(counts.none ?? 0)}</p>
     </div>
   );
 }
 
 function SectionTitle({ children }: { children: string }) {
-  return <h2 className="mt-8 mb-3 text-base font-bold tracking-wide">{children}</h2>;
+  return <h2 className="mt-6 mb-2 text-base font-bold tracking-wide">{children}</h2>;
+}
+
+// Long explanations live here, folded, below the main display —
+// labels and values stay visible, prose does not scatter the eye.
+function Fold({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <details className="mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
+      <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-[var(--dim)]">
+        {label}
+      </summary>
+      <div className="border-t border-[var(--border)] px-4 py-3">{children}</div>
+    </details>
+  );
 }
 
 // ---------- overview ----------
 
-function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
-  data: Overview; jumpTo: (p: JumpPatch) => void; goDup: () => void;
+function OverviewTab({ data, mode, jumpTo, goDup, blurThumbs, onToggleBlur }: {
+  data: Overview; mode: Dimension; jumpTo: (p: JumpPatch) => void; goDup: () => void;
   blurThumbs: boolean; onToggleBlur: (blur: boolean) => void;
 }) {
   const [weighted, setWeighted] = useState(false);
@@ -558,13 +586,13 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
     other: shelf.other + bm.other,
   };
   const combinedTotal = shelf.total + bm.total;
-  const shelfAxes = data.axesBySource.bookshelf ?? { body: 0, preg: 0, control: 0, none: 0 };
-  const bmAxes = data.axesBySource.bookmark ?? { body: 0, preg: 0, control: 0, none: 0 };
-  const pixivAxes = data.axesBySource.pixiv ?? { body: 0, preg: 0, control: 0, none: 0 };
+  const axisSources = mode === "2d"
+    ? [["bookshelf", "本棚"], ["bookmark", "ブックマーク"], ["pixiv", "pixivタグ"]] as const
+    : [["bookmark", "ブックマーク"]] as const;
 
   return (
     <div>
-      <section aria-label="全体の2次元3次元比率">
+      <section aria-label="全体の2次元3次元比率" className="mt-2">
         <div className="flex items-baseline justify-between">
           <h2 className="text-lg font-bold">2次元 vs 3次元</h2>
           <span className="mono text-xs text-[var(--dim)]">本棚＋ブックマーク {fmt(combinedTotal)} 件</span>
@@ -573,12 +601,7 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
           <RatioBand counts={combined} height="h-11" />
           <DimLegend counts={combined} />
         </div>
-        <p className="mt-3 text-sm leading-relaxed text-[var(--dim)]">
-          本棚は全て2次元、ブックマークは実写・動画サイト寄り。「その他」の大半は
-          タイトルが名前や日付だけのBunkrアルバムで、探索タブから1件ずつ修正できる。
-          pixivは作品単位のデータが無いためタグ集計として別枠。
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap gap-1.5">
           {(["2d", "3d", "other"] as Dimension[]).map((d) => (
             <button key={d} type="button" onClick={() => jumpTo({ dimension: d })}
               className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm">
@@ -588,215 +611,200 @@ function OverviewTab({ data, jumpTo, goDup, blurThumbs, onToggleBlur }: {
         </div>
       </section>
 
-      <article className="mt-5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="flex items-baseline justify-between gap-2">
-          <h3 className="font-semibold">重複＝刺さり度</h3>
-          <span className="mono text-sm">
-            反復信号あり {fmt(data.dupStats.scoredItems)} / {fmt(data.dupStats.totalItems)} 件
-          </span>
+      <div className="mt-6 flex items-center justify-between gap-2">
+        <h2 className="text-base font-bold tracking-wide">軸（{DIM_LABEL[mode]}）</h2>
+        <div className="flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
+          role="group" aria-label="軸集計の重み付け切替">
+          {([[false, "件数"], [true, "重複重み付け"]] as [boolean, string][]).map(([v, label]) => (
+            <button key={label} type="button" aria-pressed={weighted === v}
+              onClick={() => setWeighted(v)}
+              className={`rounded-lg px-2.5 text-[13px] font-medium whitespace-nowrap ${
+                weighted === v ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"
+              }`}>
+              {label}
+            </button>
+          ))}
         </div>
-        <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
-          少しでも刺さったら開く・一気にブクマする収集だから、同名タイトル・同作者・
-          同ドメイン×キーワードの反復が多いものほど刺さってる、という読みでスコア化した。
-          定型タイトル（「Kemono」「| Hitomi.la」等）は除外済み。
-          作者ページ・一覧・検索ページ{fmt(data.dupStats.nonworkExcluded)}件も
-          作品として数えず、重複集計から外してある（探索の「作者・一覧ページ」タブで確認できる）。
-        </p>
-        <div className="mt-2 flex flex-wrap gap-3">
-          <button type="button" onClick={goDup}
-            className="text-sm font-medium text-[var(--accent)]">
-            重複ランキングを見る →
-          </button>
-          <button type="button" onClick={() => jumpTo({ sort: "dup", dupOnly: true })}
-            className="text-sm font-medium text-[var(--accent)]">
-            刺さり度順に探索 →
-          </button>
-        </div>
-      </article>
+      </div>
+      <div className="mt-2 divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4">
+        {axisSources.map(([source, label]) => (
+          <div key={source} className="py-3">
+            <h3 className="mb-2 text-sm font-semibold">
+              {label}
+              {source === "pixiv" && (
+                <span className="ml-1 text-xs font-medium text-[var(--dim)]">
+                  {weighted ? "（頻度）" : "（種数）"}
+                </span>
+              )}
+            </h3>
+            <AxisBars
+              axes={AXES_BY_DIM[mode]}
+              counts={(weighted
+                ? data.axesWeightedByDimSource[mode]?.[source]
+                : data.axesByDimSource[mode]?.[source]) ?? { none: 0 }}
+              total={(weighted
+                ? data.weightedTotalsByDimSource[mode]?.[source]
+                : data.totalsByDimSource[mode]?.[source]) ?? 0}
+            />
+          </div>
+        ))}
+      </div>
 
-      <SectionTitle>ソース別</SectionTitle>
-      <div className="space-y-3">
+      <SectionTitle>ソース</SectionTitle>
+      <div className="divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4">
         {[
-          { key: "bookshelf" as const, label: "本棚（同人誌アーカイブ）", counts: shelf, note: "BEASTARS漫画本編と単体画像は除外。作者フォルダ整理が中心。" },
-          { key: "bookmark" as const, label: "Chromeブックマーク（エロ関係のみ）", counts: bm, note: `2プロファイル計${fmt(data.bookmarkFilter.total)}件からエロ関係だけを収録（下の収録基準参照）。ドメインとタイトル信号で2D/3Dを自動判定。ページ種別の内訳は作品ページ${fmt(data.pageKindCounts.work)}件／作者・一覧・検索ページ${fmt(data.pageKindCounts.nonwork)}件／判定不明${fmt(data.pageKindCounts.unknown)}件で、探索では分けて表示し、作者・一覧ページは作品として数えない。` },
+          { key: "bookshelf" as const, label: "本棚", counts: shelf },
+          { key: "bookmark" as const, label: "ブックマーク", counts: bm },
         ].map((s) => (
-          <article key={s.key} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div key={s.key} className="py-3">
             <div className="flex items-baseline justify-between gap-2">
-              <h3 className="font-semibold">{s.label}</h3>
-              <span className="mono text-sm">{fmt(s.counts.total)} 件</span>
+              <h3 className="text-sm font-semibold">{s.label}</h3>
+              <span className="flex items-baseline gap-3">
+                <span className="mono text-sm">{fmt(s.counts.total)} 件</span>
+                <button type="button"
+                  onClick={() => jumpTo(s.key === "bookshelf"
+                    ? { source: s.key, dimension: "2d" }
+                    : { source: s.key })}
+                  className="min-h-0 text-sm font-medium text-[var(--accent)]">
+                  探索 →
+                </button>
+              </span>
             </div>
             <div className="mt-2">
-              <RatioBand counts={s.counts} height="h-6" />
+              <RatioBand counts={s.counts} height="h-5" />
               <DimLegend counts={s.counts} />
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">{s.note}</p>
-            <button type="button" onClick={() => jumpTo(s.key === "bookshelf"
-              ? { source: s.key, dimension: "2d" }
-              : { source: s.key })}
-              className="mt-2 text-sm font-medium text-[var(--accent)]">
-              このソースを探索 →
-            </button>
-          </article>
+          </div>
         ))}
-        <article className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 className="font-semibold">pixivブックマーク（タグ集計）</h3>
-            <span className="mono text-sm">6,101 件</span>
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
-            公開6,097＋非公開4。作品単位ではなく上位タグ{fmt(data.bySource.pixiv?.total ?? 0)}種の頻度
-            （延べ{fmt(data.pixivTagTotal)}）を収録。R-18タグ2,536（約42%）、オリジナル1,637（約27%）。
-            フォロー中1,168人はさらにR-18寄り。
-          </p>
+        <div className="flex items-baseline justify-between gap-2 py-3">
+          <h3 className="text-sm font-semibold">
+            pixivタグ
+            <span className="mono ml-2 text-xs font-medium text-[var(--dim)]">
+              {fmt(data.bySource.pixiv?.total ?? 0)} 種 ・ 延べ{fmt(data.pixivTagTotal)}
+            </span>
+          </h3>
           <button type="button" onClick={() => jumpTo({ source: "pixiv", sort: "count" })}
-            className="mt-2 text-sm font-medium text-[var(--accent)]">
-            タグ頻度を見る →
-          </button>
-        </article>
-      </div>
-
-      <SectionTitle>ブックマークの収録基準</SectionTitle>
-      <article className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
-        <p className="mono text-sm">
-          全{fmt(data.bookmarkFilter.total)}件 → 収録{fmt(data.bookmarkFilter.kept)}件 ／
-          除外{fmt(data.bookmarkFilter.excludedGeneral + data.bookmarkFilter.excludedNoSignal)}件
-        </p>
-        <ul className="mt-3 space-y-1.5 text-sm leading-relaxed">
-          <li>収録: 成人向け・同人系ドメイン（hitomi / kemono / pixiv / 85po / pornhub / javclip 等）… {fmt(data.bookmarkFilter.adultDomain)}件</li>
-          <li>収録: 収集の置き場になっているファイルホスト（Bunkr / PikPak 等）… {fmt(data.bookmarkFilter.collectionHost)}件</li>
-          <li>収録: 一般ドメインでもタイトルに成人向けキーワード（中出し・巨乳・催眠・FC2・NSFW 等）があるもの… {fmt(data.bookmarkFilter.keyword)}件</li>
-          <li>除外: 技術・ニュース・ゲーム攻略・Wikipedia 等の一般サイト… {fmt(data.bookmarkFilter.excludedGeneral)}件</li>
-          <li>除外: X・YouTube・画像ホスト等でタイトルからエロ関係と判定できないもの（Xはタイトルがほぼ「X」だけ）… {fmt(data.bookmarkFilter.excludedNoSignal)}件</li>
-        </ul>
-        <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
-          除外分はアプリに取り込んでいない。Xのブックマークのように実態はエロ関係でも
-          タイトルで証明できないものは、推測で入れずに外している。
-        </p>
-        <div className="mt-3 border-t border-[var(--border)] pt-3">
-          <p className="mono text-sm">
-            表紙サムネイル: 取得済み{fmt(data.thumbStats.ok)}件 ／
-            取得不可{fmt(data.thumbStats.failed)}件 ／
-            未取得{fmt(data.thumbStats.unchecked)}件
-            <span className="text-[var(--dim)]">
-              （作品・判定不明ブックマーク{fmt(data.thumbStats.total)}件中。
-              作者・一覧{fmt(data.pageKindCounts.nonwork)}件は対象外）
-            </span>
-          </p>
-          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
-            探索で表示したブックマークから順に、表紙サムネイルだけを取得して保存する
-            （通常はページの表紙メタデータog:image等、hitomiはgalleryinfoの先頭ファイルから
-            大きい版の表紙1枚、kemonoは後釜pawchiveのプレビュー画像1枚で、
-            1枚目が横長バナー状なら2枚目を使う。pixivは本体ページが403で読めないため
-            公式embed経由で表紙パスを取り、R-18等でembedが返らない作品は
-            pixiv.catのヘッダだけで表紙パスを解決してpximgのサムネイル版を保存する）。
-            一度取得した表紙はアプリ側に保存して再利用し、外部サイトへ取り直さない。
-            表示側も端末内にキャッシュするので、再訪時はそのまま出る。
-            初期表示はぼかしで、タップすると拡大表示してぼかしも解除、
-            画像の周りをタップで戻る。
-            hitomiの作者ページや検索ページなど、作品ではないページは
-            探索の別タブに分けて表紙取得の対象外にし、「取得不可」にも数えない。
-            kemonoのファイル単体ページ等、作品側で表紙が取れないものだけを
-            「取得不可」として理由付きで数える。pixivタグは表紙対象外。
-            hitomiのリーダーページ（途中のページ）のブックマークは、
-            タップで同じ作品の1ページ目を開く。
-          </p>
-          <p className="mono mt-3 text-sm">
-            本棚サムネイル: 取り込み済み{fmt(data.bookshelfThumbStats.ok)}件 ／
-            全{fmt(data.bookshelfThumbStats.total)}件
-          </p>
-          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
-            本棚の実ファイルはPC（D:\ech\mng）にあるため、表紙はPC側で抽出して
-            アプリに取り込む方式。探索の「本棚」タブに抽出スクリプトと取り込み口があり、
-            取り込んだ表紙はアプリに保存されて以後PCなしで表示される。
-          </p>
-          <p className="mono mt-3 text-sm">
-            ページメタデータ: 取得済み{fmt(data.metaStats.ok)}件 ／
-            取得不可{fmt(data.metaStats.failed)}件 ／
-            未取得{fmt(data.metaStats.unchecked)}件
-          </p>
-          <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
-            作者・サークル・シリーズ・タグ・言語・ページ数も同じく表示した分から取得する
-            （hitomiはgalleryinfo、kemono系は後釜pawchiveのAPI、e-hentaiは公式API、
-            その他はページのmeta情報）。メタデータで作者が取れた項目は作者不明扱いを外れ、
-            作者絞り込みとランキングにも入る。作者名タップで作者ページ
-            （構成できないものはアプリ内の作者絞り込み）へ、タグはタップで絞り込み、検索でも当たる。
-            本文ページ画像は取得しない。作者・一覧ページはメタデータ取得の対象外で、
-            取得不可にも数えない。pixivは公式embedから作者名だけ取る
-            （R-18等でembedが返らない作品は取得不可）。danbooru・rule34等は取得を弾くため取得不可になる。
-            kemonoの項目はタイトルもボタンも既定で後釜pawchive.pw版を開き、
-            pawchiveに対応が無いもの（ファイル単体ページ、pawchive側で404等）は
-            ボタン表示が「pawchiveなし・kemono.crで開く」に変わってkemono.cr側を開く。
-          </p>
-          <div className="mt-3 flex items-center justify-between gap-3">
-            <span className="text-sm">
-              サムネイルのぼかし
-              <span className="block text-xs text-[var(--dim)]">
-                {blurThumbs
-                  ? "ON（初期状態。個別タップで拡大＋解除）"
-                  : "OFF（全部そのまま表示）"}
-                。切り替えは保存される
-              </span>
-            </span>
-            <button type="button" role="switch" aria-checked={blurThumbs}
-              aria-label="サムネイルのぼかしを一括で切り替え"
-              onClick={() => onToggleBlur(!blurThumbs)}
-              className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${
-                blurThumbs ? "bg-[var(--accent)]" : "bg-[var(--surface2)]"
-              }`}>
-              <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
-                blurThumbs ? "left-7" : "left-1"
-              }`} />
-            </button>
-          </div>
-          <button type="button" onClick={() => jumpTo({ source: "bookmark" })}
-            className="mt-2 text-sm font-medium text-[var(--accent)]">
-            サムネ付きで探索 →
+            className="min-h-0 text-sm font-medium text-[var(--accent)]">
+            頻度 →
           </button>
         </div>
-      </article>
+        <div className="py-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-sm font-semibold">重複＝刺さり度</h3>
+            <span className="mono text-sm">
+              反復信号あり {fmt(data.dupStats.scoredItems)} / {fmt(data.dupStats.totalItems)} 件
+            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-4">
+            <button type="button" onClick={goDup}
+              className="min-h-0 text-sm font-medium text-[var(--accent)]">
+              ランキング →
+            </button>
+            <button type="button" onClick={() => jumpTo({ sort: "dup", dupOnly: true })}
+              className="min-h-0 text-sm font-medium text-[var(--accent)]">
+              刺さり度順に探索 →
+            </button>
+          </div>
+        </div>
+      </div>
 
-      <SectionTitle>三軸の偏り（タイトル・パスへのキーワード一致）</SectionTitle>
-      <div className="mb-3 flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
-        role="group" aria-label="軸集計の重み付け切替">
-        {([[false, "件数ベース"], [true, "重複重み付け"]] as [boolean, string][]).map(([v, label]) => (
-          <button key={label} type="button" aria-pressed={weighted === v}
-            onClick={() => setWeighted(v)}
-            className={`flex-1 rounded-lg px-2 text-sm font-medium ${
-              weighted === v ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"
-            }`}>
-            {label}
-          </button>
-        ))}
-      </div>
-      {weighted && (
-        <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-          各項目の重み＝1＋刺さり度スコア÷4。反復が多い項目ほど重く数える。
-          pixivはタグ頻度そのものを重みにしている（種数→頻度ベース）。
-        </p>
-      )}
-      <div className="space-y-3">
-        {[
-          { label: "本棚", counts: weighted ? (data.axesWeightedBySource.bookshelf ?? shelfAxes) : shelfAxes,
-            total: weighted ? (data.weightedTotalsBySource.bookshelf ?? shelf.total) : shelf.total, source: "bookshelf" as const },
-          { label: "ブックマーク", counts: weighted ? (data.axesWeightedBySource.bookmark ?? bmAxes) : bmAxes,
-            total: weighted ? (data.weightedTotalsBySource.bookmark ?? bm.total) : bm.total, source: "bookmark" as const },
-          { label: weighted ? "pixivタグ（頻度ベース）" : "pixivタグ（タグ種数ベース）",
-            counts: weighted ? (data.axesWeightedBySource.pixiv ?? pixivAxes) : pixivAxes,
-            total: weighted ? (data.weightedTotalsBySource.pixiv ?? 0) : (data.bySource.pixiv?.total ?? 0), source: "pixiv" as const },
-        ].map((s) => (
-          <article key={s.label} className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
-            <h3 className="mb-3 font-semibold">{s.label}</h3>
-            <AxisBars counts={s.counts} total={s.total} />
-          </article>
-        ))}
-      </div>
-      <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
-        軸は複数一致あり。ブックマークの軸集計からは作者・一覧・検索ページ
-        {fmt(data.pageKindCounts.nonwork)}件を外してある（作品として数えない）。
-        タイトルに要素が出ない作品は「軸なし」に寄るため、実態より控えめな数字。
-        pixiv側はタグ自体が中身を表すので、部位・衣装（おっぱい344・巨乳272・ぱんつ171・おへそ161）と
-        拘束・強制（拘束186・触手169・強制絶頂98）、孕み（中出し246）の三軸が最も素直に出る。
-      </p>
+      <Fold label="内訳・収録基準・取得状況">
+        <div className="space-y-4 text-sm leading-relaxed">
+          <div>
+            <h3 className="font-semibold">軸の定義（タグ・タイトル分布から再設計）</h3>
+            <p className="mt-1 text-[var(--dim)]">
+              2次元と3次元で軸セットが違う。各項目のチップに当たったタグ／語が出る。
+              判定材料はタイトル・フォルダ名・取得済みページメタデータのタグ。
+              フェラ・アナル・乱交などの一般的な行為や人数構成は、どこにでもあるので軸にしない。
+            </p>
+            <ul className="mt-2 space-y-1.5 text-[var(--dim)]">
+              <li><b className="text-[var(--text)]">2次元・胸・部位・衣装</b>: おっぱい/巨乳/ぱんつ/おへそ/腋/水着/バニー/big breasts/stockings 等。属性（ギャル等）は含めない。</li>
+              <li><b className="text-[var(--text)]">2次元・孕み・排卵・体内</b>: 排卵/妊娠/子宮/中出し/断面図/nakadashi/impregnation/x-ray 等。精液・射精だけでは含めない。</li>
+              <li><b className="text-[var(--text)]">2次元・拘束・催眠・強制</b>: 拘束/催眠/触手/強制/調教/常識改変/bondage/collar 等、意志を縛る・奪う要素だけ。クリ責め・絶頂・堕ちだけでは含めない。</li>
+              <li><b className="text-[var(--text)]">2次元・部位責め・反応</b>: クリ責め/乳首責め/潮吹き/絶頂/アヘ顔/ahegao 等。強制が付く場合（強制絶頂）だけ拘束側にも入る。</li>
+              <li><b className="text-[var(--text)]">2次元・属性・関係</b>: メスガキ/ギャル/エルフ/サキュバス/姉/妹/メイド/mesugaki/loli 等。</li>
+              <li><b className="text-[var(--text)]">3次元・自慰・反応</b>: オナニー/クリオナ/自慰/オホ声/潮吹き/絶頂/本気汁/ひくつき 等。拘束・強制とは無関係。</li>
+              <li><b className="text-[var(--text)]">3次元・身体・衣装</b>: 巨乳/乳首/パイパン/ピンク/全裸/制服/コスプレ 等。</li>
+              <li><b className="text-[var(--text)]">3次元・素人・個人撮影・配信</b>: 素人/個人撮影/自撮り/裏垢/ハメ撮り/配信/ライブチャット。</li>
+              <li><b className="text-[var(--text)]">3次元・盗撮・覗き・流出</b>: 盗撮/隠し撮り/覗き/流出/voyeur/upskirt。無断撮影・覗きで、拘束・催眠・強制ではない（jpvyの定型表記を含むため件数は多めに出る）。</li>
+              <li><b className="text-[var(--text)]">3次元・属性</b>: 妹/JK/女子大生/OL/姉/ギャル/人妻 等の売り文句属性。</li>
+              <li><b className="text-[var(--text)]">3次元・診察・羞恥</b>: 診察/検診/羞恥/マッサージ（動画タグ分布で独立した塊）。</li>
+              <li><b className="text-[var(--text)]">3次元・拘束・強制・催眠</b>: 拘束/強制/調教/痴漢/レイプ等、実際に縛る・意志を奪う・強制する要素だけ。盗撮・自慰・反応は含めない。</li>
+            </ul>
+            <p className="mt-2 text-[var(--dim)]">
+              ブックマークの軸集計からは作者・一覧・検索ページ{fmt(data.pageKindCounts.nonwork)}件を外してある。
+              {weighted && "重み＝1＋刺さり度スコア÷4（pixivはタグ頻度）。"}
+              「その他」は次元不明のため軸なし。手動修正した軸は再分類でも保持する。
+            </p>
+          </div>
+          <div>
+            <h3 className="font-semibold">ブックマークの収録基準</h3>
+            <p className="mono mt-1">
+              全{fmt(data.bookmarkFilter.total)}件 → 収録{fmt(data.bookmarkFilter.kept)}件 ／
+              除外{fmt(data.bookmarkFilter.excludedGeneral + data.bookmarkFilter.excludedNoSignal)}件
+            </p>
+            <ul className="mt-2 space-y-1 text-[var(--dim)]">
+              <li>収録: 成人向け・同人系ドメイン … {fmt(data.bookmarkFilter.adultDomain)}件</li>
+              <li>収録: ファイルホスト（Bunkr / PikPak 等）… {fmt(data.bookmarkFilter.collectionHost)}件</li>
+              <li>収録: タイトルに成人向けキーワード … {fmt(data.bookmarkFilter.keyword)}件</li>
+              <li>除外: 一般サイト … {fmt(data.bookmarkFilter.excludedGeneral)}件</li>
+              <li>除外: X・YouTube等で判定できないもの … {fmt(data.bookmarkFilter.excludedNoSignal)}件</li>
+            </ul>
+            <p className="mono mt-2 text-[var(--dim)]">
+              ページ種別: 作品{fmt(data.pageKindCounts.work)} ／
+              作者・一覧{fmt(data.pageKindCounts.nonwork)} ／
+              判定不明{fmt(data.pageKindCounts.unknown)}
+            </p>
+          </div>
+          <div>
+            <h3 className="font-semibold">表紙・メタデータ</h3>
+            <p className="mono mt-1">
+              表紙: 取得済み{fmt(data.thumbStats.ok)} ／ 取得不可{fmt(data.thumbStats.failed)} ／
+              未取得{fmt(data.thumbStats.unchecked)}
+              <span className="text-[var(--dim)]">（作品・判定不明{fmt(data.thumbStats.total)}件中）</span>
+            </p>
+            <p className="mono mt-1">
+              本棚表紙: 取り込み済み{fmt(data.bookshelfThumbStats.ok)} ／ {fmt(data.bookshelfThumbStats.total)}件
+            </p>
+            <p className="mono mt-1">
+              メタデータ: 取得済み{fmt(data.metaStats.ok)} ／ 取得不可{fmt(data.metaStats.failed)} ／
+              未取得{fmt(data.metaStats.unchecked)}
+            </p>
+            <p className="mt-2 text-[var(--dim)]">
+              探索で表示した分から順に取得して保存し、再訪時はキャッシュから出す。
+              作者・一覧ページは取得対象外。hitomiはタップで1ページ目を開く。
+              kemonoは既定でpawchive.pw版を開く。
+            </p>
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <span>
+                サムネイルのぼかし
+                <span className="block text-xs text-[var(--dim)]">
+                  {blurThumbs ? "ON（タップで拡大＋解除）" : "OFF"}
+                </span>
+              </span>
+              <button type="button" role="switch" aria-checked={blurThumbs}
+                aria-label="サムネイルのぼかしを一括で切り替え"
+                onClick={() => onToggleBlur(!blurThumbs)}
+                className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${
+                  blurThumbs ? "bg-[var(--accent)]" : "bg-[var(--surface2)]"
+                }`}>
+                <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+                  blurThumbs ? "left-7" : "left-1"
+                }`} />
+              </button>
+            </div>
+          </div>
+          <div>
+            <h3 className="font-semibold">ソースの内訳</h3>
+            <p className="mt-1 text-[var(--dim)]">
+              本棚は同人誌アーカイブ（BEASTARS本編と単体画像は除外）。
+              pixivは公開6,097＋非公開4のブックマークから上位タグ頻度を収録
+              （R-18 2,536・オリジナル1,637、フォロー中1,168人）。
+              重複スコアは定型タイトルと作者・一覧ページを除外して数える。
+            </p>
+          </div>
+        </div>
+      </Fold>
     </div>
   );
 }
@@ -968,7 +976,7 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
   return (
     <div>
       <form
-        className="mt-4 flex gap-2"
+        className="mt-3 flex gap-2"
         onSubmit={(e) => { e.preventDefault(); set({ query: queryDraft }); }}
       >
         <input
@@ -983,7 +991,8 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         </button>
       </form>
 
-      <div className="mt-3 flex gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1"
+      <div className="mt-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2">
+      <div className="flex gap-1 rounded-lg bg-[var(--surface2)] p-1"
         role="group" aria-label="ページ種別の切替（作品ページと作者・一覧ページを分ける）">
         {(["work", "nonwork", "unknown"] as PageKind[]).map((kind) => (
           <button key={kind} type="button" aria-pressed={filters.pageKind === kind}
@@ -1001,16 +1010,8 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
           </button>
         ))}
       </div>
-      <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
-        ブックマーク先が作品・投稿・動画ページか、作者ページ／一覧・検索ページかを
-        URLの形で分けた。通常は作品ページだけを表示し、作者・一覧ページは
-        作品として数えず別タブに置く。件数は現在の絞り込み条件での内訳。
-        {DIM_LABEL[mode]}のブックマーク全体では作品{fmt(split.pageKindCounts.work)}件 ／
-        作者・一覧{fmt(split.pageKindCounts.nonwork)}件 ／
-        判定不明{fmt(split.pageKindCounts.unknown)}件。
-      </p>
 
-      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="ソースで絞り込み">
+      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="ソースで絞り込み">
         {(mode === "2d"
           ? [["bookmark", "ブックマーク"], ["bookshelf", "本棚"], ["pixiv", "pixivタグ"]] as const
           : [["bookmark", "ブックマーク"]] as const).map(([k, label]) => (
@@ -1051,19 +1052,10 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
           サイト{filters.domains.length > 0 ? ` ${filters.domains.length}` : ""} {sitesOpen ? "▴" : "▾"}
         </button>
       </div>
-      <p className="mt-1.5 text-xs text-[var(--dim)]">
-        {DIM_LABEL[mode]}の{PAGE_KIND_LABEL[filters.pageKind]}のみ表示中。
-        {mode === "2d"
-          ? "デフォルトはブックマークの作品ページのみ。本棚とpixivタグは作品側として「本棚」「pixivタグ」を選んだときだけ表示する。"
-          : "本棚とpixivタグは2次元側のソース。"}
-        サイト別の件数も選択中のページ種別で数える。
-      </p>
       {sitesOpen && (
-        <div className="mt-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+        <div className="mt-2 rounded-lg bg-[var(--surface2)] p-2.5">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-[var(--dim)]">
-              サイト／ドメインで絞り込み（複数選択可。選ぶとブックマーク表示になる）
-            </p>
+            <p className="text-xs text-[var(--dim)]">サイト（複数選択可）</p>
             {filters.domains.length > 0 && (
               <button type="button" onClick={() => set({ domains: [] })}
                 className="shrink-0 text-xs font-medium text-[var(--accent)]">
@@ -1097,14 +1089,14 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
           </div>
         </div>
       )}
-      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="軸で絞り込み">
+      <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2" role="group" aria-label="軸で絞り込み">
         <Chip active={filters.axis === "all"} onClick={() => set({ axis: "all" })}>軸すべて</Chip>
-        {AXES.map((axis) => (
+        {AXES_BY_DIM[mode].map((axis) => (
           <Chip key={axis} active={filters.axis === axis} onClick={() => set({ axis })}>{AXIS_LABEL[axis]}</Chip>
         ))}
         <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none" })}>軸なし</Chip>
       </div>
-      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="重複・作者で絞り込み">
+      <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="重複・作者で絞り込み">
         {filters.pageKind !== "nonwork" && (
           <Chip active={filters.dupOnly} onClick={() => set({ dupOnly: !filters.dupOnly })}>
             重複・反復ありのみ
@@ -1123,7 +1115,7 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
       </div>
 
       {(filters.domains.length > 0 || filters.author || filters.tag) && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
           {filters.domains.length > 0 && (
             <span className="mono rounded-full bg-[var(--surface2)] px-3 py-1">
               サイト: {filters.domains.slice(0, 3).join("、")}
@@ -1146,7 +1138,9 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         </div>
       )}
 
-      <div className="mt-4 flex items-center justify-between gap-2">
+      </div>
+
+      <div className="mt-3 flex items-center justify-between gap-2">
         <p className="mono text-sm text-[var(--dim)]" role="status">
           {result.isPending ? "検索中…" : `${fmt(total)} 件`}
         </p>
@@ -1164,44 +1158,19 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         </label>
       </div>
 
-      {filters.source === "bookshelf" ? (
-        <p className="mono mt-1 text-xs leading-relaxed text-[var(--dim)]">
-          本棚サムネイル: 取り込み済み{fmt(bookshelfThumbStats.ok)} ／
-          全{fmt(bookshelfThumbStats.total)}件（PC側で抽出した表紙画像を下から取り込む。
-          取り込んだ表紙はアプリに保存され、次回からそのまま表示される）
-        </p>
-      ) : filters.pageKind === "nonwork" ? (
-        <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
-          作者・一覧ページは表紙サムネイルとページメタデータの取得対象外
-          （作品ではないので取得不可にも数えない）。
-        </p>
-      ) : result.data && filters.source === "bookmark" && (
-        <p className="mono mt-1 text-xs leading-relaxed text-[var(--dim)]">
-          表紙サムネイル: 取得済み{fmt(result.data.fetchStats.thumb.ok)} ／
-          取得不可{fmt(result.data.fetchStats.thumb.failed)} ／
-          未取得{fmt(result.data.fetchStats.thumb.unchecked)}。メタデータ:
-          取得済み{fmt(result.data.fetchStats.meta.ok)} ／
-          取得不可{fmt(result.data.fetchStats.meta.failed)} ／
-          未取得{fmt(result.data.fetchStats.meta.unchecked)}
-          （現在の絞り込みのブックマーク{fmt(result.data.fetchStats.thumb.total)}件中。
-          表示したページから順に取得）
+      {filters.source === "bookmark" && filters.pageKind !== "nonwork" && result.data && (
+        <p className="mono mt-1 truncate text-xs text-[var(--dim)]">
+          表紙 {fmt(result.data.fetchStats.thumb.ok)}/{fmt(result.data.fetchStats.thumb.total)}
+          ・メタ {fmt(result.data.fetchStats.meta.ok)}/{fmt(result.data.fetchStats.meta.total)}
+          （取得済み／対象）
         </p>
       )}
 
-      {filters.source === "bookshelf" && (
-        <BookshelfImportPanel stats={bookshelfThumbStats} />
-      )}
-
-      {filters.sort === "author" && (
-        <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]" role="status">
-          作者ごとにまとめ、件数の多い作者から表示（作者内はタイトル順、作者不明は最後）。
+      {filters.sort === "author" && (fetchingAuthors || authorUncheckedTotal > 0) && (
+        <p className="mono mt-1 text-xs text-[var(--dim)]" role="status">
           {fetchingAuthors
-            ? `作者未取得の作品ページから作者を取得中…（残り約${fmt(authorUncheckedTotal)}件）`
-            : authorUncheckedTotal > 0
-              ? authorFetchStopped
-                ? `作者未取得が残り約${fmt(authorUncheckedTotal)}件。この画面ではここまで取得した（再読み込みやサイト絞り込みで続きを取得する）。`
-                : `作者未取得が残り約${fmt(authorUncheckedTotal)}件（取得でき次第グループに移る）`
-              : "作者は取得済みの範囲で確定している。"}
+            ? `作者取得中…（残り約${fmt(authorUncheckedTotal)}件）`
+            : `作者未取得 約${fmt(authorUncheckedTotal)}件${authorFetchStopped ? "（再読み込みで続き）" : ""}`}
         </p>
       )}
 
@@ -1241,6 +1210,10 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
           </Fragment>
         ))}
       </ul>
+
+      {filters.source === "bookshelf" && (
+        <BookshelfImportPanel stats={bookshelfThumbStats} />
+      )}
 
       {total > pageSize && (
         <div className="mt-4 flex items-center justify-between">
@@ -1441,10 +1414,7 @@ function BookshelfImportPanel({ stats }: { stats: { ok: number; total: number } 
           else { missed += 1; missedNames.push(r.key); }
         }
       }
-      setSummary(
-        `取り込み ${fmt(imported)} 件 ／ 一致しなかった・読めなかった ${fmt(missed)} 件。` +
-        "取り込んだ表紙はアプリに保存され、本棚の一覧にそのまま表示される。",
-      );
+      setSummary(`取り込み ${fmt(imported)} 件 ／ 不一致・読めない ${fmt(missed)} 件`);
       setUnmatched(missedNames.slice(0, 10));
       void queryClient.invalidateQueries({ queryKey: ["thumbs"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
@@ -1458,13 +1428,15 @@ function BookshelfImportPanel({ stats }: { stats: { ok: number; total: number } 
 
   return (
     <section aria-label="本棚サムネイルの取り込み"
-      className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+      className="mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
       <h3 className="text-sm font-semibold">
         本棚サムネイルの取り込み
         <span className="mono ml-2 text-xs font-medium text-[var(--dim)]">
           取り込み済み {fmt(stats.ok)} / {fmt(stats.total)} 件
         </span>
       </h3>
+      <details className="mt-2">
+        <summary className="cursor-pointer text-xs font-medium text-[var(--dim)]">手順</summary>
       <ol className="mt-2 list-decimal space-y-1 pl-5 text-xs leading-relaxed text-[var(--dim)]">
         <li>
           PCで抽出スクリプトを実行する（
@@ -1479,6 +1451,7 @@ function BookshelfImportPanel({ stats }: { stats: { ok: number; total: number } 
         <li>このアプリ（PCのブラウザでも可）で thumbs フォルダを選ぶ。フォルダ構造で本棚の項目と照合する</li>
         <li>表紙はアプリ側に保存される。以後はPCなしで表示され、再取り込みで上書きできる</li>
       </ol>
+      </details>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" disabled={busy}
           onClick={() => folderInput.current?.click()}
@@ -1611,9 +1584,6 @@ function ThumbBox({ item, thumb, blurAll }: {
         <span className="text-[10px] leading-tight">
           {retry.isPending ? "再取得中…" : "取得不可"}
         </span>
-        {thumb.reason && (
-          <span className="text-center text-[9px] leading-tight">{thumb.reason}</span>
-        )}
       </span>
     </button>
   );
@@ -1690,13 +1660,7 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
     },
   });
   if (item.source !== "bookmark") return null;
-  if (item.pageKind === "nonwork") {
-    return (
-      <p className="mt-1 text-xs text-[var(--dim)]">
-        作品ページではないため、表紙・メタデータは取得しない。
-      </p>
-    );
-  }
+  if (item.pageKind === "nonwork") return null;
   const effective = meta ?? (item.meta ? { ...item.meta, id: item.id } : undefined);
   if (!effective) {
     return <p className="mt-1 text-xs text-[var(--dim)]">メタデータ取得中…</p>;
@@ -1704,7 +1668,7 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
   if (effective.status !== "ok") {
     return (
       <p className="mt-1 text-xs text-[var(--dim)]">
-        メタデータ取得不可（{effective.reason ?? "理由不明"}）
+        メタデータ取得不可
         <button type="button" disabled={retry.isPending} onClick={() => retry.mutate()}
           aria-label={`${item.title} のメタデータを再取得`}
           className="ml-2 font-medium text-[var(--accent)] disabled:opacity-50">
@@ -1739,23 +1703,20 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
           {fields.map((field, i) => (
             <span key={i}>{i > 0 && " ・ "}{field}</span>
           ))}
-          {effective.sourceNote && (
-            <span className="text-[var(--dim)]">（{effective.sourceNote}）</span>
-          )}
         </p>
       )}
       {effective.tags.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
-          {effective.tags.slice(0, 14).map((tag) => (
+          {effective.tags.slice(0, 8).map((tag) => (
             <button key={tag} type="button" onClick={() => onTag(tag)}
               aria-label={`タグ ${tag} で絞り込み`}
               className="min-h-0 rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
               {tag}
             </button>
           ))}
-          {effective.tags.length > 14 && (
+          {effective.tags.length > 8 && (
             <span className="px-1 py-0.5 text-[11px] text-[var(--dim)]">
-              他{effective.tags.length - 14}
+              他{effective.tags.length - 8}
             </span>
           )}
         </div>
@@ -1867,10 +1828,12 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
   const [draftAxes, setDraftAxes] = useState<Axis[]>(item.axes);
 
   const meta = [
-    SOURCE_LABEL[item.source],
+    DIM_LABEL[item.dimension],
+    item.source === "bookmark"
+      ? (item.pageKind === "work" ? "作品" : item.pageKind === "nonwork" ? "作者・一覧" : "判定不明")
+      : SOURCE_LABEL[item.source],
     item.domain,
     item.folderPath,
-    item.profile ? `profile ${item.profile}` : null,
     item.count != null ? `${fmt(item.count)} 件` : null,
     item.inBookshelf ? "本棚にもあり" : null,
   ].filter(Boolean).join(" ・ ");
@@ -1879,30 +1842,12 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
   const titleHref = link?.href ?? hitomi?.href ?? item.url;
   const metaCreator = item.creator ? null : metaCreatorFallback(item, metaProp);
   const creator = item.creator ?? metaCreator?.name ?? null;
-  const creatorBasis = item.creatorBasis ?? metaCreator?.basis ?? null;
   const creatorUrl = item.creatorUrl ?? metaCreator?.url ?? null;
 
   return (
     <li className="py-3">
       <div className="flex items-start gap-2.5">
         <ThumbBox item={item} thumb={thumb} blurAll={blurAll} />
-        <span className="mt-0.5 flex shrink-0 flex-col items-stretch gap-1">
-          <span className="mono rounded px-1.5 py-0.5 text-center text-xs font-bold text-black/70"
-            style={{ background: DIM_COLOR[item.dimension] }}>
-            {DIM_LABEL[item.dimension]}
-          </span>
-          {item.source === "bookmark" && (
-            <span className={`rounded px-1.5 py-0.5 text-center text-[10px] font-semibold ${
-              item.pageKind === "work"
-                ? "bg-[var(--surface2)] text-[var(--dim)]"
-                : item.pageKind === "nonwork"
-                  ? "bg-[var(--axis-control)] text-white"
-                  : "border border-dashed border-[var(--border)] text-[var(--dim)]"
-            }`}>
-              {item.pageKind === "work" ? "作品" : item.pageKind === "nonwork" ? "作者・一覧" : "判定不明"}
-            </span>
-          )}
-        </span>
         <div className="min-w-0 flex-1">
           {titleHref ? (
             <a href={titleHref} target="_blank" rel="noreferrer"
@@ -1920,7 +1865,7 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
           <p className="mono mt-0.5 break-words text-xs text-[var(--dim)]">{meta}</p>
           {hitomi && (
             <p className="mt-0.5 text-xs text-[var(--dim)]">
-              hitomiリーダー{hitomi.fromPage}ページ目のブクマ → タップで1ページ目を開く
+              ブクマは{hitomi.fromPage}ページ目 → 1ページ目を開く
             </p>
           )}
           {link && (
@@ -1938,7 +1883,7 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
             <p className="mt-0.5 text-xs text-[var(--dim)]">
               {creator
                 ? <>作者: <AuthorLink name={creator} url={creatorUrl} onAuthor={onAuthor} />
-                    {creatorBasis ? `（${creatorBasis}）` : ""}</>
+</>
                 : "作者不明"}
             </p>
           )}
@@ -1947,25 +1892,27 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
               <span className="mono rounded bg-[var(--accent)] px-1.5 py-0.5 font-bold text-[var(--on-accent)]">
                 刺さり度 {item.dupScore.toFixed(1)}
               </span>
-              <span className="text-[var(--dim)]">{item.dupBasis.join(" ・ ")}</span>
+              <span className="min-w-0 truncate text-[var(--dim)]">{item.dupBasis.join(" ・ ")}</span>
             </p>
           )}
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {item.axes.map((axis) => (
-              <span key={axis} className="rounded-full border px-2 py-0.5 text-xs"
-                style={{ borderColor: AXIS_COLOR[axis], color: AXIS_COLOR[axis] }}>
-                {AXIS_LABEL[axis]}
-                {item.axisHits[axis]?.length ? `（${item.axisHits[axis].join("・")}）` : ""}
-              </span>
-            ))}
-          </div>
+          {item.axes.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {item.axes.map((axis) => {
+                const hits = item.axisHits[axis] ?? [];
+                const reason = hits.length
+                  ? hits.slice(0, 2).join("・") + (hits.length > 2 ? ` 他${hits.length - 2}` : "")
+                  : item.overridden ? "手動" : "";
+                return (
+                  <span key={axis} className="rounded-full border px-2 py-0.5 text-[11px] leading-4"
+                    style={{ borderColor: AXIS_COLOR[axis], color: AXIS_COLOR[axis] }}>
+                    {AXIS_LABEL[axis]}{reason ? `：${reason}` : ""}
+                  </span>
+                );
+              })}
+            </div>
+          )}
           <MetaBlock item={item} meta={metaProp} onTag={onTag}
             onAuthor={onAuthor} creatorUrl={creatorUrl} />
-          <p className="mt-1 text-xs text-[var(--dim)]">
-            判定: {item.dimensionBasis}
-            {item.source === "bookmark" &&
-              ` ・ ページ種別: ${PAGE_KIND_LABEL[item.pageKind]}（${item.pageKindBasis}）`}
-          </p>
         </div>
         <button type="button" aria-label={`${item.title} の分類を修正`}
           onClick={() => { setDraftDim(item.dimension); setDraftAxes(item.axes); setEditing(!editing); }}
@@ -1976,13 +1923,19 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor }: {
 
       {editing && (
         <div className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3">
+          <p className="mb-2 text-xs text-[var(--dim)]">
+            判定: {item.dimensionBasis}
+            {item.source === "bookmark" &&
+              ` ・ ${PAGE_KIND_LABEL[item.pageKind]}（${item.pageKindBasis}）`}
+          </p>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="次元を選択">
             {(["2d", "3d", "other"] as Dimension[]).map((d) => (
               <Chip key={d} active={draftDim === d} onClick={() => setDraftDim(d)}>{DIM_LABEL[d]}</Chip>
             ))}
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="軸を選択">
-            {AXES.map((axis) => (
+            {[...AXES_BY_DIM[draftDim],
+              ...draftAxes.filter((a) => !AXES_BY_DIM[draftDim].includes(a))].map((axis) => (
               <Chip key={axis} active={draftAxes.includes(axis)}
                 onClick={() => setDraftAxes(draftAxes.includes(axis)
                   ? draftAxes.filter((a) => a !== axis)
@@ -2071,38 +2024,18 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
   return (
     <div>
       <section aria-label="重複の読み方">
-        <h2 className="mt-4 text-lg font-bold">重複＝刺さり度（{DIM_LABEL[mode]}）</h2>
-        <p className="mt-2 text-sm leading-relaxed text-[var(--dim)]">
-          少しでも刺さったら開く・一気にブクマする収集だから、重なってるものほど
-          ビンビンに刺さってる、という読み。集計は{DIM_LABEL[mode]}の項目だけで行い、
-          次元をまたいで合算しない。
-          {mode === "2d"
-            ? "刺さり度スコアは2×log2(同名タイトル数)＋log2(同作者の件数)＋0.5×log2(同ドメイン×キーワード件数)＋本棚にもあれば2。"
-            : "刺さり度スコアは2×log2(同名タイトル数)＋0.5×log2(同ドメイン×キーワード件数)。作者の反復は2次元側で集計するため、こちらのスコアには含めない。"}
-          探索で刺さり度順に並べられる。
-          {mode !== "other" &&
-            `「その他」${fmt(d.dimensionCounts.other)}件はどちらにも含めていない。`}
-        </p>
-        <p className="mono mt-2 text-xs leading-relaxed text-[var(--dim)]">
-          反復信号あり {fmt(d.stats.scoredItems)} / {fmt(d.stats.totalItems)} 件。
-          作者・一覧・検索ページ{fmt(d.stats.nonworkExcluded)}件は作品として数えず
-          URL完全重複は取り込み時に除去済みで0件。
-          定型タイトル{d.stats.genericExamples.map((e) => `「${e.title}」${e.n}件`).join("・")}
-          {d.stats.templateKeywordExample &&
-        </p>
+        <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-lg font-bold">重複＝刺さり度（{DIM_LABEL[mode]}）</h2>
+          <span className="mono text-xs text-[var(--dim)]">
+            反復信号あり {fmt(d.stats.scoredItems)} / {fmt(d.stats.totalItems)} 件
+            {mode !== "other" && ` ・ その他${fmt(d.dimensionCounts.other)}件は含めない`}
+          </span>
+        </div>
       </section>
 
       {mode === "2d" && (
         <>
       <SectionTitle>作者の反復（2次元内・ソース横断）</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        本棚の作者フォルダと、ブックマークから抽出した作者を同一人物で束ねた合計。
-        帯は本棚（紫）とブックマーク（橙）の内訳。hitomiのartist:、pixivタイトル、
-        kemono／pawchiveのサービス＋ユーザーID（後釜への移行も同一作者として合算）、
-        [サークル (作者)]表記、取得済みメタデータの作者・サークルなどから抽出し、
-        大文字小文字・記号・かな／ローマ字の表記ゆれを正規化している。
-        メタデータで作者が取れた項目は作者不明から外れ、ここにも入る（合同誌は参加作者それぞれに数える）。
-      </p>
       <p className="mono mb-3 text-xs text-[var(--dim)]">
         作者抽出: ブクマ {fmt(d.stats.authorKnownBookmark)} 件 ／ 作者不明 {fmt(d.stats.authorUnknownBookmark)} 件、
         本棚 {fmt(d.stats.authorKnownBookshelf)} 件 ／ 作者フォルダなし {fmt(d.stats.authorUnknownBookshelf)} 件
@@ -2114,9 +2047,6 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
       </ul>
 
       <SectionTitle>ブックマーク側で繰り返し保存してる作者</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        ブックマーク件数順。本棚に無い作者もここに出る。
-      </p>
       <ul className="divide-y divide-[var(--border)]">
         {d.bookmarkCreatorGroups.map((g) => (
           <CreatorRow key={g.label} g={g} max={maxBookmarkCreator} jumpTo={jumpTo} />
@@ -2127,9 +2057,6 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
       )}
 
       <SectionTitle>同名タイトルの重複</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        定型タイトルを除いた同名グループ。タグ名みたいなアルバム名の反復も含む。
-      </p>
       <ul className="divide-y divide-[var(--border)]">
         {d.titleGroups.map((g) => (
           <li key={g.label}>
@@ -2151,9 +2078,6 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
       </ul>
 
       <SectionTitle>ドメイン×キーワードの反復</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        同じ保存先で同じ要素を繰り返しブクマしてる組み合わせ。サイト定型文の
-      </p>
       <ul className="divide-y divide-[var(--border)]">
         {d.domainKeywordGroups.map((g) => (
           <li key={`${g.domain}-${g.keyword}`}>
@@ -2179,11 +2103,6 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
       {mode === "2d" && (
         <>
       <SectionTitle>作者不明の内訳</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        ブックマークで作者を抽出できなかったもの（取得済みメタデータに作者・サークルが
-        あったものは除く）。動画サイトとファイルホストが大半で、
-        タイトルやURLに作者名が入っていない。推測では埋めていない。
-      </p>
       <ul className="divide-y divide-[var(--border)]">
         {d.stats.unknownByDomain.map((u) => (
           <li key={u.domain}>
@@ -2201,6 +2120,28 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
       </ul>
         </>
       )}
+      <Fold label="集計の読み方">
+        <div className="space-y-2 text-sm leading-relaxed text-[var(--dim)]">
+          <p>
+            少しでも刺さったら開く・一気にブクマする収集だから、重なってるものほど
+            刺さってる、という読み。集計は{DIM_LABEL[mode]}の項目だけで行い、次元をまたいで合算しない。
+            {mode === "2d"
+              ? "スコアは2×log2(同名タイトル数)＋log2(同作者の件数)＋0.5×log2(同ドメイン×キーワード件数)＋本棚にもあれば2。"
+              : "スコアは2×log2(同名タイトル数)＋0.5×log2(同ドメイン×キーワード件数)。作者の反復は2次元側で集計する。"}
+          </p>
+          <p className="mono text-xs">
+            定型タイトル{d.stats.genericExamples.map((e) => `「${e.title}」${e.n}件`).join("・")}
+            {d.stats.templateKeywordExample &&
+          </p>
+          {mode === "2d" && (
+            <p>
+              作者は本棚フォルダとブックマーク抽出（hitomi・pixiv・kemono／pawchive・
+              [サークル (作者)]・メタデータ作者／サークル、表記ゆれ正規化済み）を
+              同一人物で束ねる。作者不明は推測で埋めていない。
+            </p>
+          )}
+        </div>
+      </Fold>
     </div>
   );
 }
@@ -2231,14 +2172,6 @@ function AuthorTab({ data, split, jumpTo }: {
   return (
     <div>
       <SectionTitle>作者ランキング（2次元）</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        作者集計は2次元項目だけで行う。本棚の作者フォルダと2次元ブックマークから
-        抽出した作者（hitomi・pixiv・kemono／pawchive・[サークル (作者)]・
-        取得済みメタデータの作者／サークル等、表記ゆれ正規化済み）を同一人物で
-        束ねた合計で、3次元側の同名作者とは合算しない。帯は本棚（紫）と
-        ブックマーク（橙）の内訳で、タップするとその作者の2次元項目を刺さり度順に開く。
-        作者フォルダ約80人分で、pixivフォロー1,168人との重なりは上位18作者中6人だけ。
-      </p>
       {dup.isPending && <p className="py-8 text-center text-sm text-[var(--dim)]">作者を集計中…</p>}
       {dup.error && (
         <LoadError message="作者ランキングを読み込めませんでした。" error={dup.error}
@@ -2246,10 +2179,9 @@ function AuthorTab({ data, split, jumpTo }: {
       )}
       {dup.data && (
         <>
-          <p className="mono mb-3 text-xs text-[var(--dim)]">
-            作者抽出（2次元）: ブクマ {fmt(dup.data.stats.authorKnownBookmark)} 件 ／ 作者不明 {fmt(dup.data.stats.authorUnknownBookmark)} 件、
-            本棚 {fmt(dup.data.stats.authorKnownBookshelf)} 件 ／ 作者フォルダなし {fmt(dup.data.stats.authorUnknownBookshelf)} 件。
-            「その他」{fmt(dup.data.dimensionCounts.other)}件は含めていない。
+          <p className="mono mb-2 text-xs text-[var(--dim)]">
+            ブクマ作者あり {fmt(dup.data.stats.authorKnownBookmark)} ／ 不明 {fmt(dup.data.stats.authorUnknownBookmark)} ・
+            本棚 {fmt(dup.data.stats.authorKnownBookshelf)} ／ フォルダなし {fmt(dup.data.stats.authorUnknownBookshelf)}
           </p>
           <ul className="divide-y divide-[var(--border)]">
             {creators.map((g) => (
@@ -2262,18 +2194,13 @@ function AuthorTab({ data, split, jumpTo }: {
 
       <SectionTitle>タグランキング（2次元・メタデータ取得分）</SectionTitle>
       {split.topTags.length === 0 ? (
-        <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-          まだ2次元側でメタデータ取得済みの項目が無い。探索でブックマークを表示すると
-          作者・サークル・シリーズ・タグ等を取得し、ここに集計される
-          （取得済み{fmt(split.metaStats.ok)}件 ／ 取得不可{fmt(split.metaStats.failed)}件 ／
-          未取得{fmt(split.metaStats.unchecked)}件）。
+        <p className="mono mb-3 text-xs text-[var(--dim)]">
+          メタデータ取得済み {fmt(split.metaStats.ok)} ／ 取得不可 {fmt(split.metaStats.failed)} ／ 未取得 {fmt(split.metaStats.unchecked)}
         </p>
       ) : (
         <>
-          <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-            2次元側でメタデータ取得済み{fmt(split.metaStats.ok)}件の中でのタグ頻度。
-            タップするとそのタグで絞り込む。未取得{fmt(split.metaStats.unchecked)}件・
-            取得不可{fmt(split.metaStats.failed)}件は含まない。
+          <p className="mono mb-2 text-xs text-[var(--dim)]">
+            取得済み{fmt(split.metaStats.ok)}件中の頻度 ・ 未取得{fmt(split.metaStats.unchecked)} ・ 取得不可{fmt(split.metaStats.failed)}
           </p>
           <div className="flex flex-wrap gap-1.5">
             {split.topTags.map((t) => (
@@ -2287,10 +2214,6 @@ function AuthorTab({ data, split, jumpTo }: {
           </div>
         </>
       )}
-      <p className="mono mt-8 text-xs text-[var(--dim)]">
-        pixivタグ頻度は全体像の概要と、2次元側の探索（pixivタグ）で見る
-        （延べ{fmt(data.pixivTagTotal)}）。
-      </p>
     </div>
   );
 }
@@ -2305,18 +2228,9 @@ function DomainTab({ split, otherCount, jumpTo }: {
   return (
     <div>
       <SectionTitle>ブックマークの保存先ドメイン（3次元）</SectionTitle>
-      <p className="mb-3 text-xs leading-relaxed text-[var(--dim)]">
-        ドメイン集計は3次元項目を中心に行う。件数は3次元判定の作品ページ
-        ブックマークだけで数え、同じドメインにある2次元分と、作者・一覧・検索ページ
-        {fmt(split.pageKindCounts.nonwork)}件・判定不明{fmt(split.pageKindCounts.unknown)}件は
-        含めない。「その他」{fmt(otherCount)}件もどちらにも含めていない。
-        タップするとそのドメインの3次元作品ページを開く。
-        ドメイン×キーワードの反復は3次元側の重複で見る。
-      </p>
-      <p className="mono mb-3 text-xs text-[var(--dim)]">
-        3次元ブックマーク {fmt(split.bookmarkTotal)} 件（作品{fmt(split.pageKindCounts.work)} ／
-        作者・一覧{fmt(split.pageKindCounts.nonwork)} ／ 判定不明{fmt(split.pageKindCounts.unknown)}）
-        ／ 作品ページのドメイン {fmt((split.domainsByKind.work ?? []).length)} 種
+      <p className="mono mb-2 text-xs text-[var(--dim)]">
+        作品{fmt(split.pageKindCounts.work)} ／ 作者・一覧{fmt(split.pageKindCounts.nonwork)} ／
+        判定不明{fmt(split.pageKindCounts.unknown)} ・ その他{fmt(otherCount)}件は含めない
       </p>
       {domains.length === 0 ? (
         <p className="py-12 text-center text-sm text-[var(--dim)]">3次元のブックマークがありません。</p>
@@ -2407,9 +2321,15 @@ function NotesTab() {
           ],
         },
         {
-          title: "催眠・拘束・強制反応",
+          title: "催眠・拘束・強制",
           body: [
-            "pixivで拘束186・触手169・クリ責め108・強制絶頂98、本棚で催眠47・堕ち22・調教13。意志や抵抗を迂回して身体を反応させる構図が、独立した2データで上位に来る。IeとMMのように属性＋催眠の組み合わせを担う作者もいる。",
+            "pixivで拘束186・触手169・強制絶頂98、本棚で催眠47・調教13。意志や抵抗を迂回させる構図が、独立した2データで上位に来る。IeとMMのように属性＋催眠の組み合わせを担う作者もいる。なお軸判定では、クリ責め・オホ声・絶頂といった反応の語や、盗撮・覗きだけではこの分類に入れない（反応軸・盗撮軸と分ける）。",
+          ],
+        },
+        {
+          title: "部位責め・自慰・反応",
+          body: [
+            "pixivでクリ責め108・乳首責め85・オナニー71・潮吹き67。部位を責める／自慰する／声や身体が反応する、という刺激と反応そのものの軸で、拘束や強制とは別物。強制絶頂98のように強制が付くものだけ両方に入る。",
           ],
         },
         {
@@ -2517,10 +2437,6 @@ function NotesTab() {
   ];
   return (
     <div>
-      <p className="mt-4 text-sm leading-relaxed text-[var(--dim)]">
-        性癖プロファイルの仕上げ版。共通の核を土台に、2次元と3次元で現れ方を分け、
-        最後に根拠と限界を置く。確からしさは節ごとに明示した。
-      </p>
       <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="メモの節へ移動">
         {sections.map((sec) => (
           <button key={sec.id} type="button"
@@ -2535,7 +2451,7 @@ function NotesTab() {
       </div>
       {sections.map((sec) => (
         <section key={sec.id} id={sec.id} aria-label={sec.title} className="scroll-mt-36">
-          <div className="mt-10 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <div className="mt-7 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="rounded px-2 py-0.5 text-xs font-bold text-black/70"
               style={{ background: sec.scopeColor }}>
               {sec.scope}
@@ -2543,19 +2459,23 @@ function NotesTab() {
             <h2 className="text-lg font-bold">{sec.title}</h2>
           </div>
           <p className="mono mt-1 text-xs text-[var(--dim)]">{sec.confidence}</p>
-          {sec.notes.map((n) => (
-            <div key={n.title}>
-              <SectionTitle>{n.title}</SectionTitle>
-              <div className="space-y-2">
-                {n.body.map((paragraph, i) => (
-                  <p key={i} className="text-sm leading-relaxed">{paragraph}</p>
-                ))}
-              </div>
-            </div>
-          ))}
+          <div className="mt-2 divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4">
+            {sec.notes.map((n) => (
+              <details key={n.title}>
+                <summary className="cursor-pointer py-3 text-sm font-semibold">
+                  {n.title}
+                </summary>
+                <div className="space-y-2 pb-4">
+                  {n.body.map((paragraph, i) => (
+                    <p key={i} className="text-sm leading-relaxed">{paragraph}</p>
+                  ))}
+                </div>
+              </details>
+            ))}
+          </div>
         </section>
       ))}
-      <p className="mono mt-10 text-xs leading-relaxed text-[var(--dim)]">
+      <p className="mono mt-6 text-xs leading-relaxed text-[var(--dim)]">
         素材: 本棚ツリー / pixivブックマーク・フォロー / Chromeブックマーク2プロファイル
         （2026-12-20〜21取得）、動画検証50＋spot-check、本人の申告（2026-12-21）
       </p>

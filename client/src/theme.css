@@ -34,6 +34,8 @@
   --axis-body: #c94f72;
   --axis-preg: #3f9e63;
   --axis-control: #3a84c4;
+  --axis-reaction: #b0529e;
+  --axis-voyeur: #7a7f2e;
   --radius: 10px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface2);
@@ -58,6 +60,8 @@
     --axis-body: #e06c8a;
     --axis-preg: #6fc48a;
     --axis-control: #5aa9e6;
+    --axis-reaction: #d483c2;
+    --axis-voyeur: #b5ba6a;
   }
 }
 
