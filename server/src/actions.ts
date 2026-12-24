@@ -8,9 +8,7 @@ classifyAxes,
 classifyBookmark,
 classifyBookshelf,
 classifyPixivTag,
-isMinorFilterTerm,
 judgeAdultBookmark,
-queryHasMinorFilterTerm,
 type Axis,
 type Dimension,
 } from "./classify";
@@ -385,37 +383,12 @@ const itemOut = z.object({
 
 type MetaRow = typeof schema.itemMetadata.$inferSelect;
 
-// Display terms.
-function displayAxisHits(
-  hits: Record<string, string[]>,
-): Record<string, string[]> {
-  return Object.fromEntries(
-    Object.entries(hits).map(([axis, terms]) => [
-      axis,
-      terms.filter((term) => !isMinorFilterTerm(term)),
-    ]),
-  );
-}
-
-function displayTags(tags: string[]): string[] {
-  return tags.filter((tag) => !isMinorFilterTerm(tag));
-}
-
-// Duplicate-basis entries name the domain×keyword that fed the score
-// (`domain×「keyword」n件`); drop the entry when that keyword is a
-function displayDupBasis(basis: string[]): string[] {
-  return basis.filter((entry) => {
-    const keyword = entry.match(/×「([^」]+)」/)?.[1];
-    return keyword == null || !isMinorFilterTerm(keyword);
-  });
-}
-
 function metaOut(row: MetaRow | null | undefined): z.infer<typeof itemOut>["meta"] {
   if (!row) return null;
   return {
     status: row.status, author: row.author, circle: row.circle, series: row.series,
     language: row.language, pageCount: row.pageCount,
-    tags: displayTags(JSON.parse(row.tagsJson) as string[]),
+    tags: JSON.parse(row.tagsJson) as string[],
     sourceNote: row.sourceNote, reason: row.reason,
   };
 }
@@ -439,13 +412,12 @@ function toOut(
     inBookshelf: r.inBookshelf === 1, dimension: r.dimension,
     dimensionBasis: r.dimensionBasis,
     axes: JSON.parse(r.axesJson) as Axis[],
-    axisHits: displayAxisHits(
-      JSON.parse(r.axisHitsJson) as Record<string, string[]>),
+    axisHits: JSON.parse(r.axisHitsJson) as Record<string, string[]>,
     overridden: r.overridden === 1,
     pageKind: kind.kind,
     pageKindBasis: kind.basis,
     dupScore: info?.score ?? 0,
-    dupBasis: displayDupBasis(info?.basis ?? []),
+    dupBasis: info?.basis ?? [],
     creator: info?.creator ?? pageCreator?.name ?? r.author,
     creatorBasis: info?.creatorBasis ?? pageCreator?.basis ?? null,
     creatorUrl: info?.creatorUrl ?? (pageCreator ? r.url : null),
@@ -816,18 +788,14 @@ export const Actions = {
       if (args.domains.length) {
         conds.push(inArray(schema.items.domain, args.domains));
       }
-      if (args.tag && !isMinorFilterTerm(args.tag)) {
+      if (args.tag) {
         // Exact tag match inside the JSON array (quotes delimit entries).
         conds.push(like(schema.itemMetadata.tagsJson, `%"${args.tag.replace(/[%_"]/g, "")}"%`));
       }
       // author filtering is entity-aware (cross-source merged authors) and
       // handled in the in-memory path below; "__unknown__" = 作者不明 only.
       const q = args.query.trim();
-      if (q && queryHasMinorFilterTerm(q)) {
-        // not act as a filter (no bypass around the sub-tag
-        // exclusion); longer queries still search normally.
-        conds.push(sql`1 = 0`);
-      } else if (q) {
+      if (q) {
         const pat = `%${q.replace(/[%_]/g, "")}%`;
         const textCond = or(
           like(schema.items.title, pat),
@@ -860,10 +828,9 @@ export const Actions = {
         const authorNorm = args.author && args.author !== "__unknown__"
           ? normAuthorName(args.author)
           : "";
-        // Sub-tag filter inside the selected axis. Only a specific
-        // accepted as the filter value.
+        // Sub-tag filter inside the selected axis.
         const axisTag = args.axis !== "all" && args.axis !== "none"
-          && args.axisTag && !isMinorFilterTerm(args.axisTag)
+          && args.axisTag
           ? args.axisTag
           : "";
         const filtered = all
@@ -932,7 +899,6 @@ export const Actions = {
           for (const x of axisBase) {
             if (x.kind !== args.pageKind) continue;
             for (const term of new Set(x.hits)) {
-              if (isMinorFilterTerm(term)) continue;
               axisTagCounts.set(term, (axisTagCounts.get(term) ?? 0) + 1);
             }
           }
@@ -1315,22 +1281,16 @@ export const Actions = {
       return {
         dimension: args.dimension,
         dimensionCounts,
-        titleGroups: dup.titleGroups
-          .filter((g) => !isMinorFilterTerm(g.label)),
+        titleGroups: dup.titleGroups,
         // Author aggregation is a 2D-side item only.
         creatorGroups: args.dimension === "2d" ? dup.creatorGroups : [],
         bookmarkCreatorGroups: args.dimension === "2d" ? dup.bookmarkCreatorGroups : [],
         // aggregation and scores behind them are unchanged.
-        domainKeywordGroups: dup.domainKeywordGroups
-          .filter((g) => !isMinorFilterTerm(g.keyword)),
+        domainKeywordGroups: dup.domainKeywordGroups,
         stats: {
           ...dup.stats,
           nonworkExcluded: dupEntry.nonworkExcluded,
-          templateKeywordExample:
-            dup.stats.templateKeywordExample
-            && isMinorFilterTerm(dup.stats.templateKeywordExample.keyword)
-              ? null
-              : dup.stats.templateKeywordExample,
+          templateKeywordExample: dup.stats.templateKeywordExample,
         },
       };
     },

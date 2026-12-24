@@ -1862,6 +1862,7 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
       </p>
     );
   }
+  const tags = effective.tags;
   const authors = splitNames(effective.author);
   const circles = splitNames(effective.circle);
   const nameLinks = (names: string[], externalFirst: boolean): ReactNode =>
@@ -1872,7 +1873,6 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
           onAuthor={onAuthor} />
       </span>
     ));
-  // too); every chip shown filters by that tag.
   const fields: ReactNode[] = [
     authors.length ? <>作者 {nameLinks(authors, true)}</> : null,
     // Circle links externally only when it is the creator (no author);
@@ -2087,9 +2087,9 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
           {item.axes.length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-1">
               {item.axes.map((axis) => {
-                // already strips them); an axis left with no terms
-                // shows its label alone. Every term shown is a tap
-                // target selecting that axis + exact sub-tag.
+                // An axis left with no terms shows its label alone.
+                // Every term shown is a tap target selecting that axis
+                // + exact sub-tag.
                 const hits = (item.axisHits[axis] ?? [])
                 const tappable = AXES_BY_DIM[item.dimension].includes(axis);
                 return (
@@ -2234,7 +2234,7 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
   const maxCreator = d.creatorGroups[0]?.n ?? 1;
   const maxBookmarkCreator = d.bookmarkCreatorGroups[0]?.bookmarkN ?? 1;
   const maxTitle = d.titleGroups[0]?.n ?? 1;
-  // too); every row shown jumps to that keyword's items.
+  // Domain-keyword rows link to items matching that keyword.
   const dkGroups = d.domainKeywordGroups
   const maxDk = dkGroups[0]?.n ?? 1;
   return (

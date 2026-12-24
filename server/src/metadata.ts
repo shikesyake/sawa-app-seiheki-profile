@@ -9,7 +9,6 @@
 import type { Ctx } from "@hatch/space-sdk";
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
-import { isMinorFilterTerm } from "./classify";
 import { pageKindOf } from "./pagekind";
 import {
   BROWSER_UA, fetchPixivEmbed, fetchWithTimeout, isFetchableUrl,
@@ -314,8 +313,7 @@ function toResult(
     series: row.series,
     language: row.language,
     pageCount: row.pageCount,
-    tags: (JSON.parse(row.tagsJson) as string[])
-      .filter((tag) => !isMinorFilterTerm(tag)),
+    tags: JSON.parse(row.tagsJson) as string[],
     sourceNote: row.sourceNote,
     reason: row.reason,
   };
@@ -473,7 +471,6 @@ export async function topMetaTags(
   for (const r of rows) {
     if (pageKindOf("bookmark", r.url, r.title).kind === "nonwork") continue;
     for (const tag of JSON.parse(r.tagsJson) as string[]) {
-      if (isMinorFilterTerm(tag)) continue;
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
   }

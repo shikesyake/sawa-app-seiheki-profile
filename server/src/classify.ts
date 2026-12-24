@@ -60,37 +60,6 @@ export interface Classification {
   axisHits: Partial<Record<Axis, string[]>>;
 }
 
-// Display filter terms.
-export const MINOR_FILTER_TERMS = [
-  "グロ", "guro", "リョナ", "ryona",
-] as const;
-
-const MINOR_FILTER_SET = new Set<string>(MINOR_FILTER_TERMS);
-
-function normalizeFilterTerm(term: string): string {
-  return term.normalize("NFKC").trim().toLowerCase();
-}
-
-// Exact-term check for filter values (axis sub-tag, metadata tag).
-export function isMinorFilterTerm(term: string): boolean {
-  return MINOR_FILTER_SET.has(normalizeFilterTerm(term));
-}
-
-// Free-text search guard: the whole query, or any word/token of it,
-// loli, JSON contains JS — all search normally). Longer queries
-// (e.g. a full duplicated title that merely contains such a word)
-// still search normally.
-export function queryHasMinorFilterTerm(query: string): boolean {
-  const normalized = normalizeFilterTerm(query);
-  if (!normalized) return false;
-  if (MINOR_FILTER_SET.has(normalized)) return true;
-  // Tokens split on whitespace and punctuation/symbols, so "(JK)" or
-  // hololive / JSON stay single non-matching tokens.
-  return normalized
-    .split(/[\s,、。・/／|｜()（）[\]【】「」『』:：;；!！?？~〜\-_+=]+/)
-    .some((token) => token !== "" && MINOR_FILTER_SET.has(token));
-}
-
 // --- axis keyword dictionaries (title + path + metadata tags) ---
 // English entries match fetched metadata tags (hitomi etc.).
 const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
@@ -149,33 +118,11 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
   ],
 };
 
-// Substring exceptions.
-const MINOR_SUBSTRING_EXCEPTIONS = [
-  "hololive",
-];
-
-function maskMinorSubstringExceptions(text: string): string {
-  let masked = text;
-  for (const word of MINOR_SUBSTRING_EXCEPTIONS) {
-    masked = masked.replace(
-      new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
-      (m) => " ".repeat(m.length),
-    );
-  }
-  return masked;
-}
-
 function keywordMatches(kw: string, text: string, lower: string): boolean {
   // Two-letter all-caps keywords (JK, OL) match as a word unit only,
   // never inside another ASCII alphanumeric string (hashes, codes).
   if (/^[A-Z]{2}$/.test(kw)) {
     return new RegExp(`(?<![A-Za-z0-9])${kw}(?![A-Za-z0-9])`).test(text);
-  }
-  if (isMinorFilterTerm(kw)) {
-    const masked = maskMinorSubstringExceptions(text);
-    return /[a-z]/.test(kw)
-      ? masked.toLowerCase().includes(kw)
-      : masked.includes(kw);
   }
   return /[a-z]/.test(kw) ? lower.includes(kw) : text.includes(kw);
 }
