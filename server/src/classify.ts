@@ -151,7 +151,7 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
 
 // Substring exceptions.
 const MINOR_SUBSTRING_EXCEPTIONS = [
-  "ポロリ", "ぽろり", "ロリポップ", "hololive", "lolipop", "lollipop",
+  "hololive",
 ];
 
 function maskMinorSubstringExceptions(text: string): string {
