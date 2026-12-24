@@ -62,10 +62,7 @@ export interface Classification {
 
 // Display filter terms.
 export const MINOR_FILTER_TERMS = [
-  "ロリ", "ロリータ", "loli", "メスガキ", "mesugaki", "セーラー服",
-  "schoolgirl uniform", "schoolgirl", "schoolboy", "jk", "js", "jc",
-  "未成年", "女子高生", "高校生", "中学生", "小学生", "幼女", "幼児",
-  "児童", "ショタ", "shota", "underage", "teen", "teenager",
+  "グロ", "guro", "リョナ", "ryona",
 ] as const;
 
 const MINOR_FILTER_SET = new Set<string>(MINOR_FILTER_TERMS);
