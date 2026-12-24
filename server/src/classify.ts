@@ -60,6 +60,35 @@ export interface Classification {
   axisHits: Partial<Record<Axis, string[]>>;
 }
 
+// Display filter terms.
+export const MINOR_FILTER_TERMS = [
+  "ロリ", "ロリータ", "loli", "メスガキ", "mesugaki", "セーラー服",
+  "schoolgirl uniform", "schoolgirl", "schoolboy", "jk", "js", "jc",
+  "未成年", "女子高生", "高校生", "中学生", "小学生", "幼女", "幼児",
+  "児童", "ショタ", "shota", "underage", "teen", "teenager",
+] as const;
+
+const MINOR_FILTER_SET = new Set<string>(MINOR_FILTER_TERMS);
+
+function normalizeFilterTerm(term: string): string {
+  return term.normalize("NFKC").trim().toLowerCase();
+}
+
+// Exact-term check for filter values (axis sub-tag, metadata tag).
+export function isMinorFilterTerm(term: string): boolean {
+  return MINOR_FILTER_SET.has(normalizeFilterTerm(term));
+}
+
+// Free-text search guard: the whole query, or any whitespace-separated
+// queries (e.g. a full duplicated title that merely contains such a
+// word) still search normally.
+export function queryHasMinorFilterTerm(query: string): boolean {
+  const normalized = normalizeFilterTerm(query);
+  if (!normalized) return false;
+  if (MINOR_FILTER_SET.has(normalized)) return true;
+  return normalized.split(/\s+/).some((token) => MINOR_FILTER_SET.has(token));
+}
+
 // --- axis keyword dictionaries (title + path + metadata tags) ---
 // English entries match fetched metadata tags (hitomi etc.).
 const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
@@ -117,12 +146,6 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
     "hypnosis", "bondage", "mind control", "forced",
   ],
 };
-
-// Display filter terms.
-export const MINOR_AXIS_TAGS = new Set([
-  "ロリ", "loli", "JK", "メスガキ", "mesugaki",
-  "セーラー服", "schoolgirl uniform",
-]);
 
 export function classifyAxes(
   text: string,

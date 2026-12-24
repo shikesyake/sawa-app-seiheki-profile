@@ -83,10 +83,15 @@ const AXES_BY_DIM: Record<Dimension, Axis[]> = {
   other: [],
 };
 // Display filter terms.
-const MINOR_AXIS_TAGS = new Set([
-  "ロリ", "loli", "JK", "メスガキ", "mesugaki",
-  "セーラー服", "schoolgirl uniform",
+const MINOR_FILTER_TERMS = new Set([
+  "ロリ", "ロリータ", "loli", "メスガキ", "mesugaki", "セーラー服",
+  "schoolgirl uniform", "schoolgirl", "schoolboy", "jk", "js", "jc",
+  "未成年", "女子高生", "高校生", "中学生", "小学生", "幼女", "幼児",
+  "児童", "ショタ", "shota", "underage", "teen", "teenager",
 ]);
+const isMinorFilterTerm = (term: string): boolean =>
+  MINOR_FILTER_TERMS.has(term.normalize("NFKC").trim().toLowerCase());
+
 const SOURCE_LABEL: Record<string, string> = {
   bookshelf: "本棚",
   bookmark: "ブックマーク",
@@ -316,7 +321,7 @@ interface Filters {
   source: "bookshelf" | "bookmark" | "pixiv";
   pageKind: PageKind;
   axis: "all" | Axis | "none";
-  // One concrete tag/keyword inside the selected axis ("" = whole axis).
+  // Exact reason tag/keyword inside the selected axis ("" = whole axis).
   axisTag: string;
   domains: string[];
   author: string;
@@ -357,9 +362,9 @@ export function App() {
     // and pixiv tags are 2D-side sources.
     setFilters((f) => ({
       ...f,
-      // Axis sets differ per dimension, so an axis (and its sub-tag)
-      // from the other side would only ever match nothing here.
-      author: "", tag: "", domains: [], page: 0, axis: "all", axisTag: "",
+      // Axis sets differ per dimension, so the axis and its sub-tag
+      // selection do not carry across either.
+      author: "", tag: "", domains: [], axis: "all", axisTag: "", page: 0,
       source: next === "2d" ? f.source : "bookmark",
       sort: next === "2d" || f.sort !== "author" ? f.sort : "source",
     }));
@@ -837,6 +842,23 @@ function Chip({ active, onClick, children, label }: {
   );
 }
 
+// Smaller chip for the axis sub-tag row: every reason tag of the
+// selected axis shows with its count, so the row can be long.
+function SubChip({ active, onClick, children, label }: {
+  active: boolean; onClick: () => void; children: string; label?: string;
+}) {
+  return (
+    <button type="button" aria-pressed={active} aria-label={label ?? children} onClick={onClick}
+      className={`shrink-0 rounded-full border px-2.5 text-[13px] ${
+        active
+          ? "border-transparent bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
+          : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+      }`}>
+      {children}
+    </button>
+  );
+}
+
 // Named sites (grouped across mirror/successor domains) shown first in
 // the site picker; remaining bookmark domains follow by count.
 const SITE_GROUPS: { label: string; domains: string[] }[] = [
@@ -1108,38 +1130,24 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         ))}
         <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none", axisTag: "" })}>軸なし</Chip>
       </div>
-      {filters.axis !== "all" && filters.axis !== "none" && (() => {
-        // An axis alone only says "something in here is present"; this
-        // row names what, with counts under the other filters, and one
-        // tap narrows to that tag only. Hidden for 軸すべて/軸なし.
-        const axisTags = result.data?.axisTags ?? [];
-        if (!axisTags.length && !filters.axisTag) return null;
-        const selectedListed = axisTags.some((t) => t.tag === filters.axisTag);
-        return (
-          <div className="mt-1.5 flex flex-wrap gap-1.5 rounded-lg bg-[var(--surface2)] p-1.5"
-            role="group" aria-label={`${AXIS_LABEL[filters.axis]}の中のタグで絞り込み`}>
-            <Chip active={!filters.axisTag} onClick={() => set({ axisTag: "" })}
-              label={`${AXIS_LABEL[filters.axis]}全体を表示`}>
-              すべて
-            </Chip>
-            {filters.axisTag && !selectedListed && (
-              <Chip active onClick={() => set({ axisTag: "" })}
-                label={`タグ ${filters.axisTag} の絞り込みを解除`}>
-                {`${filters.axisTag} ×`}
-              </Chip>
-            )}
-            {axisTags.map(({ tag, n }) => (
-              <Chip key={tag} active={filters.axisTag === tag}
-                onClick={() => set({ axisTag: filters.axisTag === tag ? "" : tag })}
-                label={filters.axisTag === tag
-                  ? `タグ ${tag} の絞り込みを解除`
-                  : `タグ ${tag}（${fmt(n)}件）だけを表示`}>
-                {`${tag} ${fmt(n)}`}
-              </Chip>
-            ))}
-          </div>
-        );
-      })()}
+      {filters.axis !== "all" && filters.axis !== "none" &&
+        (result.data?.axisTags.length ?? 0) > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5" role="group"
+          aria-label={`${AXIS_LABEL[filters.axis]}の具体タグで絞り込み`}>
+          <SubChip active={filters.axisTag === ""}
+            onClick={() => set({ axisTag: "" })}
+            label={`${AXIS_LABEL[filters.axis]}すべてを表示`}>
+            すべて
+          </SubChip>
+          {result.data?.axisTags.map(({ tag, n }) => (
+            <SubChip key={tag} active={filters.axisTag === tag}
+              onClick={() => set({ axisTag: filters.axisTag === tag ? "" : tag })}
+              label={`${AXIS_LABEL[filters.axis as Axis]}の${tag}（${fmt(n)}件）だけを表示`}>
+              {`${tag} ${fmt(n)}`}
+            </SubChip>
+          ))}
+        </div>
+      )}
       <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="重複・作者で絞り込み">
         {filters.pageKind !== "nonwork" && (
           <Chip active={filters.dupOnly} onClick={() => set({ dupOnly: !filters.dupOnly })}>
@@ -1243,12 +1251,14 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
             <ItemRow item={item}
               thumb={thumbById.get(item.id)} blurAll={blurAll}
               meta={metaById.get(item.id)}
-              activeAxis={filters.axis} activeAxisTag={filters.axisTag}
-              onAxisTag={(axis, tag) => set(
-                filters.axis === axis && filters.axisTag === tag
-                  ? { axisTag: "" }
-                  : { axis, axisTag: tag })}
               onTag={(tag) => set({ tag })}
+              activeAxis={filters.axis}
+              activeAxisTag={filters.axisTag}
+              onAxisTag={(axis, term) => set(
+                filters.axis === axis && filters.axisTag === term
+                  ? { axisTag: "" }
+                  : { axis, axisTag: term },
+              )}
               onAuthor={mode === "2d"
                 ? (name) => setFilters({
                     ...DEFAULT_FILTERS, author: name, sort: "dup",
@@ -1756,11 +1766,17 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
       {effective.tags.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {effective.tags.slice(0, 8).map((tag) => (
-            <button key={tag} type="button" onClick={() => onTag(tag)}
-              aria-label={`タグ ${tag} で絞り込み`}
-              className="min-h-0 rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
-              {tag}
-            </button>
+              <span key={tag}
+                className="rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
+                {tag}
+              </span>
+            ) : (
+              <button key={tag} type="button" onClick={() => onTag(tag)}
+                aria-label={`タグ ${tag} で絞り込み`}
+                className="min-h-0 rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
+                {tag}
+              </button>
+            )
           ))}
           {effective.tags.length > 8 && (
             <span className="px-1 py-0.5 text-[11px] text-[var(--dim)]">
@@ -1855,8 +1871,9 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
   item: Item; thumb: Thumb | undefined; blurAll: boolean;
   meta: Meta | undefined; onTag: (tag: string) => void;
   onAuthor?: (name: string) => void;
-  activeAxis: Filters["axis"]; activeAxisTag: string;
-  onAxisTag: (axis: Axis, tag: string) => void;
+  activeAxis: "all" | Axis | "none";
+  activeAxisTag: string;
+  onAxisTag: (axis: Axis, term: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const queryClient = useQueryClient();
@@ -1949,33 +1966,36 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
             <div className="mt-1.5 flex flex-wrap gap-1">
               {item.axes.map((axis) => {
                 const hits = item.axisHits[axis] ?? [];
-                const shown = hits.slice(0, 2);
+                // Each reason term is its own tap target: it selects
+                // that axis + that exact sub-tag (tap again clears).
+                const tappable = AXES_BY_DIM[item.dimension].includes(axis);
                 return (
-                  <span key={axis}
-                    className="inline-flex flex-wrap items-center rounded-full border px-2 py-0.5 text-[11px] leading-4"
+                  <span key={axis} className="rounded-full border px-2 py-0.5 text-[11px] leading-4"
                     style={{ borderColor: AXIS_COLOR[axis], color: AXIS_COLOR[axis] }}>
                     {AXIS_LABEL[axis]}
-                    {shown.length > 0 ? "：" : item.overridden ? "：手動" : ""}
-                    {shown.map((hit, i) => (
-                      <Fragment key={hit}>
-                        {i > 0 && "・"}
-                          <span>{hit}</span>
-                        ) : (
-                          <button type="button"
-                            aria-pressed={activeAxis === axis && activeAxisTag === hit}
-                            aria-label={activeAxis === axis && activeAxisTag === hit
-                              ? `${AXIS_LABEL[axis]}のタグ ${hit} の絞り込みを解除`
-                              : `${AXIS_LABEL[axis]}のタグ ${hit} で絞り込み`}
-                            onClick={() => onAxisTag(axis, hit)}
-                            className={`min-h-0 px-0.5 py-0 underline decoration-dotted underline-offset-2 ${
-                              activeAxis === axis && activeAxisTag === hit ? "font-bold" : ""
-                            }`}>
-                            {hit}
-                          </button>
-                        )}
-                      </Fragment>
-                    ))}
-                    {hits.length > 2 && ` 他${hits.length - 2}`}
+                    {hits.length > 0 && "："}
+                    {hits.map((term, i) => {
+                      const selected = activeAxis === axis && activeAxisTag === term;
+                      return (
+                        <Fragment key={term}>
+                          {i > 0 && "・"}
+                            <button type="button" aria-pressed={selected}
+                              aria-label={selected
+                                ? `${AXIS_LABEL[axis]}の${term}の絞り込みを解除`
+                                : `${AXIS_LABEL[axis]}の${term}だけに絞り込み`}
+                              onClick={() => onAxisTag(axis, term)}
+                              className={`min-h-0 px-0.5 underline decoration-dotted underline-offset-2 ${
+                                selected ? "font-bold decoration-solid" : ""
+                              }`}>
+                              {term}
+                            </button>
+                          ) : (
+                            <span>{term}</span>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                    {hits.length === 0 && item.overridden && "：手動"}
                   </span>
                 );
               })}
@@ -2149,12 +2169,9 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
 
       <SectionTitle>ドメイン×キーワードの反復</SectionTitle>
       <ul className="divide-y divide-[var(--border)]">
-        {d.domainKeywordGroups.map((g) => (
-          <li key={`${g.domain}-${g.keyword}`}>
-            <button type="button"
-              onClick={() => jumpTo({ source: "bookmark", domains: [g.domain], query: g.keyword, sort: "dup" })}
-              aria-label={`${g.domain} の ${g.keyword} を見る`}
-              className="flex w-full items-center gap-3 py-2.5 text-left">
+        {d.domainKeywordGroups.map((g) => {
+          const inner = (
+            <>
               <span className="mono min-w-0 flex-1 truncate text-sm">
                 {g.domain} × {g.keyword}
               </span>
@@ -2165,9 +2182,22 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
               <span className="mono w-20 shrink-0 text-right text-sm">
                 {fmt(g.n)}<span className="text-[var(--dim)]"> / {fmt(g.domainTotal)}</span>
               </span>
-            </button>
-          </li>
-        ))}
+            </>
+          );
+          return (
+            <li key={`${g.domain}-${g.keyword}`}>
+                <div className="flex w-full items-center gap-3 py-2.5">{inner}</div>
+              ) : (
+                <button type="button"
+                  onClick={() => jumpTo({ source: "bookmark", domains: [g.domain], query: g.keyword, sort: "dup" })}
+                  aria-label={`${g.domain} の ${g.keyword} を見る`}
+                  className="flex w-full items-center gap-3 py-2.5 text-left">
+                  {inner}
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
 
       {mode === "2d" && (
@@ -2274,12 +2304,18 @@ function AuthorTab({ data, split, jumpTo }: {
           </p>
           <div className="flex flex-wrap gap-1.5">
             {split.topTags.map((t) => (
-              <button key={t.tag} type="button"
-                onClick={() => jumpTo({ source: "bookmark", tag: t.tag, dimension: "2d" })}
-                aria-label={`タグ ${t.tag}（${t.n}件）で絞り込み`}
-                className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm">
-                {t.tag} <span className="mono text-[var(--dim)]">{fmt(t.n)}</span>
-              </button>
+                <span key={t.tag}
+                  className="inline-flex min-h-9 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm">
+                  {t.tag} <span className="mono ml-1 text-[var(--dim)]">{fmt(t.n)}</span>
+                </span>
+              ) : (
+                <button key={t.tag} type="button"
+                  onClick={() => jumpTo({ source: "bookmark", tag: t.tag, dimension: "2d" })}
+                  aria-label={`タグ ${t.tag}（${t.n}件）で絞り込み`}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm">
+                  {t.tag} <span className="mono text-[var(--dim)]">{fmt(t.n)}</span>
+                </button>
+              )
             ))}
           </div>
         </>

@@ -8,8 +8,9 @@ classifyAxes,
 classifyBookmark,
 classifyBookshelf,
 classifyPixivTag,
+isMinorFilterTerm,
 judgeAdultBookmark,
-MINOR_AXIS_TAGS,
+queryHasMinorFilterTerm,
 type Axis,
 type Dimension,
 } from "./classify";
@@ -719,16 +720,15 @@ export const Actions = {
   }),
 
   searchItems: defineAction({
-    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis and optionally one concrete tag/keyword inside that axis (axisTag, matched against the item's stored axis reason hits; the response's axisTags lists that axis's constituent tags with counts under the other filters), domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
+    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis and, within a selected axis, the exact reason tag/keyword that classified items into it (axisTag, with per-tag counts returned as axisTags under the other filters), domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
     request: z.object({
       query: z.string().max(200).default(""),
       source: z.enum(["all", "bookshelf", "bookmark", "pixiv"]).default("all"),
       // The selected dimension container; items outside it never mix in.
       dimension: z.enum(["2d", "3d", "other"]).default("2d"),
       axis: z.enum(["all", "d2-body", "d2-preg", "d2-control", "d2-reaction", "d2-attr", "d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control", "body", "preg", "reaction", "voyeur", "control", "none"]).default("all"),
-      // One concrete tag/keyword inside the selected axis (e.g.
-      // in this axis is present"; axisTag narrows to items whose
-      // stored reason hits for that axis include this exact term.
+      // Sub-tag inside the selected axis: only items whose stored
+      // reason hits for that axis include this exact term. Ignored
       axisTag: z.string().max(80).default(""),
       // Bookmark page kind tab. Bookshelf archives and pixiv tag
       // aggregates count as the work side.
@@ -746,9 +746,9 @@ export const Actions = {
     response: z.object({
       items: z.array(itemOut),
       total: z.number(),
-      // Constituent tags/keywords of the selected axis with counts,
-      // under the other filters and the selected page-kind tab, before
-      // the axisTag filter itself (so sibling tags keep their counts).
+      // Every reason tag/keyword of the selected axis under the
+      // other filters (before the axisTag filter itself, so sibling
+      // counts stay put), with counts, most frequent first. Empty
       axisTags: z.array(z.object({ tag: z.string(), n: z.number() })),
       // Counts per page kind under the same filters (before the kind
       // tab itself), so the tab labels always show real numbers.
@@ -783,14 +783,18 @@ export const Actions = {
       if (args.domains.length) {
         conds.push(inArray(schema.items.domain, args.domains));
       }
-      if (args.tag) {
+      if (args.tag && !isMinorFilterTerm(args.tag)) {
         // Exact tag match inside the JSON array (quotes delimit entries).
         conds.push(like(schema.itemMetadata.tagsJson, `%"${args.tag.replace(/[%_"]/g, "")}"%`));
       }
       // author filtering is entity-aware (cross-source merged authors) and
       // handled in the in-memory path below; "__unknown__" = 作者不明 only.
       const q = args.query.trim();
-      if (q) {
+      if (q && queryHasMinorFilterTerm(q)) {
+        // not act as a filter (no bypass around the sub-tag
+        // exclusion); longer queries still search normally.
+        conds.push(sql`1 = 0`);
+      } else if (q) {
         const pat = `%${q.replace(/[%_]/g, "")}%`;
         const textCond = or(
           like(schema.items.title, pat),
@@ -823,6 +827,12 @@ export const Actions = {
         const authorNorm = args.author && args.author !== "__unknown__"
           ? normAuthorName(args.author)
           : "";
+        // Sub-tag filter inside the selected axis. Only a specific
+        // accepted as the filter value.
+        const axisTag = args.axis !== "all" && args.axis !== "none"
+          && args.axisTag && !isMinorFilterTerm(args.axisTag)
+          ? args.axisTag
+          : "";
         const filtered = all
           .map(({ item: r, meta }) => {
             const kind = pageKindOf(r.source, r.url, r.title).kind;
@@ -830,8 +840,19 @@ export const Actions = {
             // author directly so author filtering/grouping still works
             // on the author/listing tab.
             const pageCreator = kind === "nonwork" ? extractCreatorName(r) : null;
+            // Reason hits for the selected axis (the sub-tag
+            // candidates); empty for axis all/none.
+            let hits: string[] = [];
+            if (args.axis !== "all" && args.axis !== "none") {
+              try {
+                const parsed = JSON.parse(r.axisHitsJson) as Record<string, string[]>;
+                hits = parsed[args.axis] ?? [];
+              } catch {
+                hits = [];
+              }
+            }
             return {
-              r, meta, kind, pageCreator,
+              r, meta, kind, pageCreator, hits,
               score: dup.byId.get(r.id)?.score ?? 0,
             };
           })
@@ -848,30 +869,14 @@ export const Actions = {
             return [x.pageCreator.name, ...x.pageCreator.aliases]
               .some((n) => normAuthorName(n) === authorNorm);
           });
-        // Sub-filter inside the selected axis: the axis says "some
-        // attribute in here is present", the item's reason hits say
-        // which one. Counts come from the selected page-kind tab under
-        // the other filters, before axisTag itself is applied.
-        const axisSpecific = args.axis !== "all" && args.axis !== "none";
-        const axisTag = axisSpecific && !MINOR_AXIS_TAGS.has(args.axisTag.trim())
-          ? args.axisTag.trim()
-          : "";
-        const hitsOf = (x: (typeof filtered)[number]): string[] => {
-          if (!axisSpecific) return [];
-          try {
-            const hits = JSON.parse(x.r.axisHitsJson) as Record<string, string[]>;
-            return hits[args.axis] ?? [];
-          } catch {
-            return [];
-          }
-        };
+        // Sub-tag candidates.
         const axisTagCounts = new Map<string, number>();
-        if (axisSpecific) {
+        if (args.axis !== "all" && args.axis !== "none") {
           for (const x of filtered) {
             if (x.kind !== args.pageKind) continue;
-            for (const tag of new Set(hitsOf(x))) {
-              if (MINOR_AXIS_TAGS.has(tag)) continue;
-              axisTagCounts.set(tag, (axisTagCounts.get(tag) ?? 0) + 1);
+            for (const term of new Set(x.hits)) {
+              if (isMinorFilterTerm(term)) continue;
+              axisTagCounts.set(term, (axisTagCounts.get(term) ?? 0) + 1);
             }
           }
         }
@@ -879,7 +884,7 @@ export const Actions = {
           .map(([tag, n]) => ({ tag, n }))
           .sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag, "ja"));
         const axisFiltered = axisTag
-          ? filtered.filter((x) => hitsOf(x).includes(axisTag))
+          ? filtered.filter((x) => x.hits.includes(axisTag))
           : filtered;
         const kindCounts: Record<PageKind, number> = { work: 0, nonwork: 0, unknown: 0 };
         for (const x of axisFiltered) kindCounts[x.kind] += 1;
