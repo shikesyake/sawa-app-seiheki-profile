@@ -79,21 +79,26 @@ export function isMinorFilterTerm(term: string): boolean {
   return MINOR_FILTER_SET.has(normalizeFilterTerm(term));
 }
 
-// Free-text search guard: the whole query, or any whitespace-separated
-// queries (e.g. a full duplicated title that merely contains such a
-// word) still search normally.
+// Free-text search guard: the whole query, or any word/token of it,
+// loli, JSON contains JS — all search normally). Longer queries
+// (e.g. a full duplicated title that merely contains such a word)
+// still search normally.
 export function queryHasMinorFilterTerm(query: string): boolean {
   const normalized = normalizeFilterTerm(query);
   if (!normalized) return false;
   if (MINOR_FILTER_SET.has(normalized)) return true;
-  return normalized.split(/\s+/).some((token) => MINOR_FILTER_SET.has(token));
+  // Tokens split on whitespace and punctuation/symbols, so "(JK)" or
+  // hololive / JSON stay single non-matching tokens.
+  return normalized
+    .split(/[\s,、。・/／|｜()（）[\]【】「」『』:：;；!！?？~〜\-_+=]+/)
+    .some((token) => token !== "" && MINOR_FILTER_SET.has(token));
 }
 
 // --- axis keyword dictionaries (title + path + metadata tags) ---
 // English entries match fetched metadata tags (hitomi etc.).
 const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
   "d2-body": [
-    "巨乳", "爆乳", "おっぱい", "オッパイ", "乳首", "ぱんつ", "パンツ", "おへそ", "腋", "脇",
+    "巨乳", "爆乳", "おっぱい", "オッパイ", "乳首", "ポロリ", "ぱんつ", "パンツ", "おへそ", "腋", "脇",
     "ふともも", "太もも", "裸足", "黒スト", "ストッキング", "バニー", "水着", "ビキニ",
     "制服", "セーラー服", "お尻", "尻神様", "谷間", "陰毛", "褐色", "着衣", "透け",
     "下着", "ランジェリー", "コスプレ", "ニーソ", "タイツ", "絶対領域", "眼鏡",
@@ -125,7 +130,7 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
     "masturbation",
   ],
   "d3-body": [
-    "巨乳", "爆乳", "おっぱい", "乳首", "パイパン", "ピンク", "全裸", "ヌード",
+    "巨乳", "爆乳", "おっぱい", "乳首", "ポロリ", "パイパン", "ピンク", "全裸", "ヌード",
     "制服", "コスプレ", "水着", "下着", "タイツ", "眼鏡", "お尻", "パンツ",
   ],
   "d3-amateur": [
@@ -147,6 +152,37 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
   ],
 };
 
+// Substring exceptions.
+const MINOR_SUBSTRING_EXCEPTIONS = [
+  "ポロリ", "ぽろり", "ロリポップ", "hololive", "lolipop", "lollipop",
+];
+
+function maskMinorSubstringExceptions(text: string): string {
+  let masked = text;
+  for (const word of MINOR_SUBSTRING_EXCEPTIONS) {
+    masked = masked.replace(
+      new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
+      (m) => " ".repeat(m.length),
+    );
+  }
+  return masked;
+}
+
+function keywordMatches(kw: string, text: string, lower: string): boolean {
+  // Two-letter all-caps keywords (JK, OL) match as a word unit only,
+  // never inside another ASCII alphanumeric string (hashes, codes).
+  if (/^[A-Z]{2}$/.test(kw)) {
+    return new RegExp(`(?<![A-Za-z0-9])${kw}(?![A-Za-z0-9])`).test(text);
+  }
+  if (isMinorFilterTerm(kw)) {
+    const masked = maskMinorSubstringExceptions(text);
+    return /[a-z]/.test(kw)
+      ? masked.toLowerCase().includes(kw)
+      : masked.includes(kw);
+  }
+  return /[a-z]/.test(kw) ? lower.includes(kw) : text.includes(kw);
+}
+
 export function classifyAxes(
   text: string,
   dimension: Dimension,
@@ -156,7 +192,7 @@ export function classifyAxes(
   const axisHits: Partial<Record<Axis, string[]>> = {};
   for (const axis of AXES_BY_DIMENSION[dimension]) {
     const hits = (AXIS_KEYWORDS[axis] ?? []).filter((kw) =>
-      /[a-z]/.test(kw) ? lower.includes(kw) : text.includes(kw),
+      keywordMatches(kw, text, lower),
     );
     if (hits.length) {
       axes.push(axis);

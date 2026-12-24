@@ -1,0 +1,62 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797831515156,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797831515156,
+      "tag": "0002_items_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797832473813,
+      "tag": "0003_thumbnails_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797832666327,
+      "tag": "0004_item_metadata_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797835241612,
+      "tag": "0005_kemono_domain_to_kemono_cr",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797835358027,
+      "tag": "0006_kemono_subdomains_to_kemono_cr",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797835386540,
+      "tag": "0007_kemono_old_domain_in_titles",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797835803369,
+      "tag": "0008_kemono_thumbnails_via_pawchive_refetch",
+      "breakpoints": true
+    }
+  ]
+}

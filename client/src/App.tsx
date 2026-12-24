@@ -82,15 +82,7 @@ const AXES_BY_DIM: Record<Dimension, Axis[]> = {
   "3d": ["d3-reaction", "d3-body", "d3-amateur", "d3-voyeur", "d3-attr", "d3-scenario", "d3-control"],
   other: [],
 };
-// Display filter terms.
-const MINOR_FILTER_TERMS = new Set([
-  "ロリ", "ロリータ", "loli", "メスガキ", "mesugaki", "セーラー服",
-  "schoolgirl uniform", "schoolgirl", "schoolboy", "jk", "js", "jc",
-  "未成年", "女子高生", "高校生", "中学生", "小学生", "幼女", "幼児",
-  "児童", "ショタ", "shota", "underage", "teen", "teenager",
-]);
-const isMinorFilterTerm = (term: string): boolean =>
-  MINOR_FILTER_TERMS.has(term.normalize("NFKC").trim().toLowerCase());
+// 判定は server/src/classify.ts に集約（表示側の重複定義は持たない）。
 
 const SOURCE_LABEL: Record<string, string> = {
   bookshelf: "本棚",
@@ -738,12 +730,12 @@ function OverviewTab({ data, mode, jumpTo, goDup, blurThumbs, onToggleBlur }: {
               <li><b className="text-[var(--text)]">2次元・孕み・排卵・体内</b>: 排卵/妊娠/子宮/中出し/断面図/nakadashi/impregnation/x-ray 等。精液・射精だけでは含めない。</li>
               <li><b className="text-[var(--text)]">2次元・拘束・催眠・強制</b>: 拘束/催眠/触手/強制/調教/常識改変/bondage/collar 等、意志を縛る・奪う要素だけ。クリ責め・絶頂・堕ちだけでは含めない。</li>
               <li><b className="text-[var(--text)]">2次元・部位責め・反応</b>: クリ責め/乳首責め/潮吹き/絶頂/アヘ顔/ahegao 等。強制が付く場合（強制絶頂）だけ拘束側にも入る。</li>
-              <li><b className="text-[var(--text)]">2次元・属性・関係</b>: メスガキ/ギャル/エルフ/サキュバス/姉/妹/メイド/mesugaki/loli 等。</li>
+              <li><b className="text-[var(--text)]">2次元・属性・関係</b>: ギャル/エルフ/サキュバス/巫女/吸血鬼/魔女/姉/妹/メイド/ふたなり/百合 等。</li>
               <li><b className="text-[var(--text)]">3次元・自慰・反応</b>: オナニー/クリオナ/自慰/オホ声/潮吹き/絶頂/本気汁/ひくつき 等。拘束・強制とは無関係。</li>
               <li><b className="text-[var(--text)]">3次元・身体・衣装</b>: 巨乳/乳首/パイパン/ピンク/全裸/制服/コスプレ 等。</li>
               <li><b className="text-[var(--text)]">3次元・素人・個人撮影・配信</b>: 素人/個人撮影/自撮り/裏垢/ハメ撮り/配信/ライブチャット。</li>
               <li><b className="text-[var(--text)]">3次元・盗撮・覗き・流出</b>: 盗撮/隠し撮り/覗き/流出/voyeur/upskirt。無断撮影・覗きで、拘束・催眠・強制ではない（jpvyの定型表記を含むため件数は多めに出る）。</li>
-              <li><b className="text-[var(--text)]">3次元・属性</b>: 妹/JK/女子大生/OL/姉/ギャル/人妻 等の売り文句属性。</li>
+              <li><b className="text-[var(--text)]">3次元・属性</b>: 妹/女子大生/OL/姉/ギャル/人妻/熟女/メイド 等の売り文句属性。</li>
               <li><b className="text-[var(--text)]">3次元・診察・羞恥</b>: 診察/検診/羞恥/マッサージ（動画タグ分布で独立した塊）。</li>
               <li><b className="text-[var(--text)]">3次元・拘束・強制・催眠</b>: 拘束/強制/調教/痴漢/レイプ等、実際に縛る・意志を奪う・強制する要素だけ。盗撮・自慰・反応は含めない。</li>
             </ul>
@@ -1880,6 +1872,7 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
           onAuthor={onAuthor} />
       </span>
     ));
+  // too); every chip shown filters by that tag.
   const fields: ReactNode[] = [
     authors.length ? <>作者 {nameLinks(authors, true)}</> : null,
     // Circle links externally only when it is the creator (no author);
@@ -1898,24 +1891,18 @@ function MetaBlock({ item, meta, onTag, onAuthor, creatorUrl }: {
           ))}
         </p>
       )}
-      {effective.tags.length > 0 && (
+      {tags.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
-          {effective.tags.slice(0, 8).map((tag) => (
-              <span key={tag}
-                className="rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
-                {tag}
-              </span>
-            ) : (
-              <button key={tag} type="button" onClick={() => onTag(tag)}
-                aria-label={`タグ ${tag} で絞り込み`}
-                className="min-h-0 rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
-                {tag}
-              </button>
-            )
+          {tags.slice(0, 8).map((tag) => (
+            <button key={tag} type="button" onClick={() => onTag(tag)}
+              aria-label={`タグ ${tag} で絞り込み`}
+              className="min-h-0 rounded-full bg-[var(--surface2)] px-2 py-0.5 text-[11px] leading-5">
+              {tag}
+            </button>
           ))}
-          {effective.tags.length > 8 && (
+          {tags.length > 8 && (
             <span className="px-1 py-0.5 text-[11px] text-[var(--dim)]">
-              他{effective.tags.length - 8}
+              他{tags.length - 8}
             </span>
           )}
         </div>
@@ -2100,9 +2087,10 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
           {item.axes.length > 0 && (
             <div className="mt-1.5 flex flex-wrap gap-1">
               {item.axes.map((axis) => {
-                const hits = item.axisHits[axis] ?? [];
-                // Each reason term is its own tap target: it selects
-                // that axis + that exact sub-tag (tap again clears).
+                // already strips them); an axis left with no terms
+                // shows its label alone. Every term shown is a tap
+                // target selecting that axis + exact sub-tag.
+                const hits = (item.axisHits[axis] ?? [])
                 const tappable = AXES_BY_DIM[item.dimension].includes(axis);
                 return (
                   <span key={axis} className="rounded-full border px-2 py-0.5 text-[11px] leading-4"
@@ -2114,6 +2102,7 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
                       return (
                         <Fragment key={term}>
                           {i > 0 && "・"}
+                          {tappable ? (
                             <button type="button" aria-pressed={selected}
                               aria-label={selected
                                 ? `${AXIS_LABEL[axis]}の${term}の絞り込みを解除`
@@ -2245,7 +2234,9 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
   const maxCreator = d.creatorGroups[0]?.n ?? 1;
   const maxBookmarkCreator = d.bookmarkCreatorGroups[0]?.bookmarkN ?? 1;
   const maxTitle = d.titleGroups[0]?.n ?? 1;
-  const maxDk = d.domainKeywordGroups[0]?.n ?? 1;
+  // too); every row shown jumps to that keyword's items.
+  const dkGroups = d.domainKeywordGroups
+  const maxDk = dkGroups[0]?.n ?? 1;
   return (
     <div>
       <section aria-label="重複の読み方">
@@ -2283,7 +2274,8 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
 
       <SectionTitle>同名タイトルの重複</SectionTitle>
       <ul className="divide-y divide-[var(--border)]">
-        {d.titleGroups.map((g) => (
+        {d.titleGroups
+          .map((g) => (
           <li key={g.label}>
             <button type="button" onClick={() => jumpTo({ query: g.query, sort: "dup" })}
               aria-label={`同名タイトル ${g.label} を見る`}
@@ -2304,9 +2296,12 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
 
       <SectionTitle>ドメイン×キーワードの反復</SectionTitle>
       <ul className="divide-y divide-[var(--border)]">
-        {d.domainKeywordGroups.map((g) => {
-          const inner = (
-            <>
+        {dkGroups.map((g) => (
+          <li key={`${g.domain}-${g.keyword}`}>
+            <button type="button"
+              onClick={() => jumpTo({ source: "bookmark", domains: [g.domain], query: g.keyword, sort: "dup" })}
+              aria-label={`${g.domain} の ${g.keyword} を見る`}
+              className="flex w-full items-center gap-3 py-2.5 text-left">
               <span className="mono min-w-0 flex-1 truncate text-sm">
                 {g.domain} × {g.keyword}
               </span>
@@ -2317,22 +2312,9 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
               <span className="mono w-20 shrink-0 text-right text-sm">
                 {fmt(g.n)}<span className="text-[var(--dim)]"> / {fmt(g.domainTotal)}</span>
               </span>
-            </>
-          );
-          return (
-            <li key={`${g.domain}-${g.keyword}`}>
-                <div className="flex w-full items-center gap-3 py-2.5">{inner}</div>
-              ) : (
-                <button type="button"
-                  onClick={() => jumpTo({ source: "bookmark", domains: [g.domain], query: g.keyword, sort: "dup" })}
-                  aria-label={`${g.domain} の ${g.keyword} を見る`}
-                  className="flex w-full items-center gap-3 py-2.5 text-left">
-                  {inner}
-                </button>
-              )}
-            </li>
-          );
-        })}
+            </button>
+          </li>
+        ))}
       </ul>
 
       {mode === "2d" && (
@@ -2366,7 +2348,7 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
           </p>
           <p className="mono text-xs">
             定型タイトル{d.stats.genericExamples.map((e) => `「${e.title}」${e.n}件`).join("・")}
-            {d.stats.templateKeywordExample &&
+            {d.stats.templateKeywordExample
           </p>
           {mode === "2d" && (
             <p>
@@ -2438,20 +2420,15 @@ function AuthorTab({ data, split, jumpTo }: {
             取得済み{fmt(split.metaStats.ok)}件中の頻度 ・ 未取得{fmt(split.metaStats.unchecked)} ・ 取得不可{fmt(split.metaStats.failed)}
           </p>
           <div className="flex flex-wrap gap-1.5">
-            {split.topTags.map((t) => (
-                <span key={t.tag}
-                  className="inline-flex min-h-9 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm">
-                  {t.tag} <span className="mono ml-1 text-[var(--dim)]">{fmt(t.n)}</span>
-                </span>
-              ) : (
+            {split.topTags
+              .map((t) => (
                 <button key={t.tag} type="button"
                   onClick={() => jumpTo({ source: "bookmark", tag: t.tag, dimension: "2d" })}
                   aria-label={`タグ ${t.tag}（${t.n}件）で絞り込み`}
                   className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm">
                   {t.tag} <span className="mono text-[var(--dim)]">{fmt(t.n)}</span>
                 </button>
-              )
-            ))}
+              ))}
           </div>
         </>
       )}

@@ -62,7 +62,8 @@ let seeding: Promise<void> | null = null;
 // the matched tag/keyword is stored as the reason. Existing rows are
 // reclassified once under the new taxonomy; manual overrides
 // (overridden = 1) are never touched.
-const AXIS_TAXONOMY_VERSION = "4";
+// another ASCII string. Existing rows reclassify once under v5.
+const AXIS_TAXONOMY_VERSION = "5";
 let reclassifying: Promise<void> | null = null;
 
 function axisText(
@@ -384,12 +385,37 @@ const itemOut = z.object({
 
 type MetaRow = typeof schema.itemMetadata.$inferSelect;
 
+// Display terms.
+function displayAxisHits(
+  hits: Record<string, string[]>,
+): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(hits).map(([axis, terms]) => [
+      axis,
+      terms.filter((term) => !isMinorFilterTerm(term)),
+    ]),
+  );
+}
+
+function displayTags(tags: string[]): string[] {
+  return tags.filter((tag) => !isMinorFilterTerm(tag));
+}
+
+// Duplicate-basis entries name the domain×keyword that fed the score
+// (`domain×「keyword」n件`); drop the entry when that keyword is a
+function displayDupBasis(basis: string[]): string[] {
+  return basis.filter((entry) => {
+    const keyword = entry.match(/×「([^」]+)」/)?.[1];
+    return keyword == null || !isMinorFilterTerm(keyword);
+  });
+}
+
 function metaOut(row: MetaRow | null | undefined): z.infer<typeof itemOut>["meta"] {
   if (!row) return null;
   return {
     status: row.status, author: row.author, circle: row.circle, series: row.series,
     language: row.language, pageCount: row.pageCount,
-    tags: JSON.parse(row.tagsJson) as string[],
+    tags: displayTags(JSON.parse(row.tagsJson) as string[]),
     sourceNote: row.sourceNote, reason: row.reason,
   };
 }
@@ -413,12 +439,13 @@ function toOut(
     inBookshelf: r.inBookshelf === 1, dimension: r.dimension,
     dimensionBasis: r.dimensionBasis,
     axes: JSON.parse(r.axesJson) as Axis[],
-    axisHits: JSON.parse(r.axisHitsJson) as Record<string, string[]>,
+    axisHits: displayAxisHits(
+      JSON.parse(r.axisHitsJson) as Record<string, string[]>),
     overridden: r.overridden === 1,
     pageKind: kind.kind,
     pageKindBasis: kind.basis,
     dupScore: info?.score ?? 0,
-    dupBasis: info?.basis ?? [],
+    dupBasis: displayDupBasis(info?.basis ?? []),
     creator: info?.creator ?? pageCreator?.name ?? r.author,
     creatorBasis: info?.creatorBasis ?? pageCreator?.basis ?? null,
     creatorUrl: info?.creatorUrl ?? (pageCreator ? r.url : null),
@@ -1288,12 +1315,23 @@ export const Actions = {
       return {
         dimension: args.dimension,
         dimensionCounts,
-        titleGroups: dup.titleGroups,
+        titleGroups: dup.titleGroups
+          .filter((g) => !isMinorFilterTerm(g.label)),
         // Author aggregation is a 2D-side item only.
         creatorGroups: args.dimension === "2d" ? dup.creatorGroups : [],
         bookmarkCreatorGroups: args.dimension === "2d" ? dup.bookmarkCreatorGroups : [],
-        domainKeywordGroups: dup.domainKeywordGroups,
-        stats: { ...dup.stats, nonworkExcluded: dupEntry.nonworkExcluded },
+        // aggregation and scores behind them are unchanged.
+        domainKeywordGroups: dup.domainKeywordGroups
+          .filter((g) => !isMinorFilterTerm(g.keyword)),
+        stats: {
+          ...dup.stats,
+          nonworkExcluded: dupEntry.nonworkExcluded,
+          templateKeywordExample:
+            dup.stats.templateKeywordExample
+            && isMinorFilterTerm(dup.stats.templateKeywordExample.keyword)
+              ? null
+              : dup.stats.templateKeywordExample,
+        },
       };
     },
   }),

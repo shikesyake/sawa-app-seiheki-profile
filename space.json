@@ -1,0 +1,8 @@
+{
+  "description": "A personal taste profile app classifying the user's bookshelf, pixiv and Chrome bookmarks by 2D/3D and axes.",
+  "entry": "client/dist/index.html",
+  "name": "性癖プロファイル",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "xing-pi-purohuairu"
+}
