@@ -538,3 +538,87 @@
   punctuation as well as whitespace, still exact-token only, so
   remain excluded as before. Client exact-term check unchanged
   2D query hololive = 2 with no loli classification; standalone
+
+## Edit 2026-12-24 (7): Japanese/English tag canonicalization
+- User: 「日本語と英語タグを共通化して」. Same-meaning Japanese and
+  English tags are now one canonical tag displayed in Japanese
+  (`server/src/tags.ts`, ~130 groups). Raw fetched metadata tags stay
+  stored as fetched; classification reason hits, card chips, axis
+  sub-tag chips/counts/filtering, metadata tag display/tap filtering,
+  tag ranking, domain×keyword repetition and text search all
+  canonicalize, deduping per item (an item with both spellings counts
+  once). Searching/filtering by either spelling returns the same set
+  (verified: 巨乳 = big breasts search 105 / metadata-tag 75 /
+  axis sub-tag 108; オナニー = masturbation search 374, 3D).
+  English-only items classify under the Japanese tag (axis
+  dictionaries gained the English equivalents of their Japanese
+  keywords and vice versa: nipples→乳首, elf→エルフ, maid→メイド,
+  gyaru→ギャル, squirting→潮吹き, amateur→素人, wife→人妻, …).
+  ASCII keywords now match as word units (loli no longer hits
+  hololive, thigh no longer hits thighhighs); a keyword occurring
+  only inside a longer matched keyword is not a separate hit
+  （姉妹 is not 姉＋妹). The 6-hit cap on stored reason hits was
+  removed so sub-tag counts cover every matched tag (card display
+  folds to 6 + 他n). Existing rows reclassify once (taxonomy v8);
+  manual overrides keep their axes, stored hits canonicalize on
+  display. 2D/3D separation unchanged; ambiguous neighbours stay
+  separate （おっぱい≠巨乳, 隠し撮り≠盗撮, セーラー服≠制服,
+  sister=姉妹 neither 姉 nor 妹 alone, dilf/sole composition kept
+  distinct as 女性1人/男性1人 only where exact).
+- Correspondence table (canonical ← aliases): 巨乳←big/large
+  breasts, 爆乳←huge breasts, 貧乳←small breasts, おっぱい←boobs/
+  tits, 乳首←nipples, 谷間←cleavage, おへそ←navel, 腋←脇/armpits,
+  太もも←ふともも/thigh(s), お尻←ass, デカ尻←big ass, 陰毛←hairy/
+  pubic hair, 褐色←dark skin, 眼鏡←メガネ/glasses, ツインテール←
+  twintails, ポニーテール←ponytail, ストッキング←stockings,
+  タイツ←pantyhose, ニーソ←thighhighs, バニーガール←バニー/bunny
+  (girl), 水着←swimsuit, スクール水着←school swimsuit, ビキニ←
+  bikini, 制服←schoolgirl uniform, パンツ←ぱんつ/panties,
+  ランジェリー←lingerie, コスプレ←cosplay, 裸足←barefoot,
+  ヌード←nude, ほくろ←beauty mark, 目隠し←blindfold, 中出し←中出/
+  nakadashi/creampie, 妊娠←pregnant/pregnancy, 孕み←孕/
+  impregnation, 排卵←ovulation, 子宮←womb/uterus, 断面図←x-ray/
+  cross-section, 腹ボコ←stomach deformation, 種付け←breeding,
+  母乳←lactation, 授乳←breast feeding, 拘束←bondage/bound/
+  restrained, 催眠←hypnosis, 触手←tentacle(s), 強制←forced,
+  首輪←collar, 洗脳←mind control, レイプ←rape, 痴漢←chikan,
+  時間停止←time stop, 奴隷←slave, 女王様←femdom, 縛り←shibari,
+  アヘ顔←ahegao, オナニー←自慰/オナニ/オナ/masturbation/
+  masturbating, 潮吹き←squirting/female ejaculation, 絶頂←orgasm/
+  female orgasm, 強制絶頂←forced orgasm, クリ責め←clit
+  stimulation, 乳首責め←nipple stimulation, ロリ←loli, メスガキ←
+  mesugaki, エルフ←elf, メイド←maid, ギャル←gyaru, ふたなり←
+  futanari, 百合←yuri, 巫女←miko, 魔女←witch, 吸血鬼←vampire,
+  サキュバス←succubus, 姉妹←sister, 熟女←milf, 人妻←wife,
+  ショタ←shota, 猫耳娘←catgirl, 悪魔娘←demon girl, 魔法少女←
+  magical girl, シスター←nun, ナース←nurse, 先生←teacher/sensei,
+  近親相姦←incest, 寝取られ←netorare/NTR, JK←jk, 女子大生←JD,
+  ティーン←teen, 素人←amateur, ライブチャット←livechat,
+  盗撮←voyeur, 覗き←voyeurism, 逆さ撮り←upskirt, 流出←leaked,
+  マッサージ←massage, フェラ←blowjob, アナル←anal, 手コキ←
+  handjob, パイズリ←paizuri, キス←kissing, 女性1人←sole female,
+  男性1人←sole male, 乱交←group, デジタル←digital, フルカラー←
+  full color, アンソロジー←anthology, 合同誌←goudoushi, 単行本←
+  tankoubon, 同人誌←doujinshi, モザイク修正←mosaic censorship,
+  無修正←uncensored, 獣耳←kemonomimi, 可愛い←かわいい, 自撮り←
+  自撮, plus body/clothing/format variants in tags.ts.
+- Counts (sandbox, work pages): fetched-metadata distinct tags
+  2D 663→645, 3D 581→550 (most English tags rename to Japanese
+  without a pre-existing Japanese twin, so distinct count moves
+  less than the display does). Axis sub-tags before→after:
+  d2-body 巨乳 big breasts81+巨乳7→108, ストッキング50, バニー
+  35+bunny15→バニーガール53, 水着30+swimsuit18→46, 眼鏡3+glasses
+  34→36, パンツ9+ぱんつ1+panties5→15; d2-preg 中出し nakadashi69+
+  中出し20→88, 断面図 x-ray42+断面図1→43, 孕み impregnation27+
+  孕4→30, 妊娠 pregnan11+妊娠4→16, 子宮12+womb1→16; d2-control
+  拘束 bondage31+拘束3→34, 触手18+tentacle15→33, 首輪 collar35→
+  31 (word-unit matching drops collarbone-style false hits), 洗脳 mind control15+洗脳1→16, 強制10+forced2→
+  12; d2-reaction アヘ顔 ahegao63+アヘ顔2→65, オナニー
+  masturbation16+オナニー10→26, 潮吹き3+squirting等→24;
+  d2-attr ロリ loli71+ロリ9→78, メスガキ45+mesugaki30→71;
+  d3-reaction オナニー310+自慰104+masturbation12→374 (one tag);
+  d3-voyeur 盗撮57+voyeur168→213, 隠し撮り163 stays separate.
+  Axis totals moved because English-only items now classify:
+  2D body313→329/preg198→204/control186→210/reaction122→140/
+  attr346→469; 3D reaction414→419/body436→469/attr444→486/
+  voyeur272→274. No new external source.

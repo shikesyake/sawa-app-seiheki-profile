@@ -20,6 +20,8 @@
 // Legacy axis ids (body/preg/reaction/voyeur/control) remain valid
 // only so pre-redesign manual overrides keep displaying as saved.
 
+import { canonicalTag } from "./tags";
+
 export type Dimension = "2d" | "3d" | "other";
 export type Axis =
   | "d2-body" | "d2-preg" | "d2-control" | "d2-reaction" | "d2-attr"
@@ -67,64 +69,109 @@ const AXIS_KEYWORDS: Partial<Record<Axis, string[]>> = {
     "巨乳", "爆乳", "おっぱい", "オッパイ", "乳首", "ポロリ", "ぱんつ", "パンツ", "おへそ", "腋", "脇",
     "ふともも", "太もも", "裸足", "黒スト", "ストッキング", "バニー", "水着", "ビキニ",
     "制服", "セーラー服", "お尻", "尻神様", "谷間", "陰毛", "褐色", "着衣", "透け",
-    "下着", "ランジェリー", "コスプレ", "ニーソ", "タイツ", "絶対領域", "眼鏡",
-    "big breasts", "stockings", "pantyhose", "hairy", "dark skin", "glasses",
-    "schoolgirl uniform", "twintails", "bunny", "bikini", "swimsuit", "panties", "thigh",
+    "下着", "ランジェリー", "コスプレ", "ニーソ", "タイツ", "絶対領域", "眼鏡", "メガネ",
+    "ツインテール", "ポニーテール", "バニーガール", "スクール水着",
+    "貧乳", "デカ乳首", "陥没乳首", "デカ尻", "ほくろ",
+    "big breasts", "large breasts", "huge breasts", "small breasts", "stockings",
+    "pantyhose", "hairy", "dark skin", "glasses", "schoolgirl uniform", "twintails",
+    "ponytail", "bunny", "bunny girl", "bunny girls", "bikini", "bikinis",
+    "swimsuit", "swimsuits", "school swimsuit",
+    "panties", "thigh", "thighs", "thighhighs", "thigh high boots", "nipples",
+    "big nipples", "inverted nipples", "navel", "cleavage", "ass", "big ass",
+    "barefoot", "cosplay", "lingerie", "beauty mark",
   ],
   "d2-preg": [
     "排卵", "妊娠", "孕", "子宮", "受胎", "中出し", "断面図", "妊婦", "出産", "産卵",
     "苗床", "着床", "子作り", "危険日", "母乳", "授乳", "卵子", "種付け",
-    "nakadashi", "impregnation", "x-ray", "stomach deformation",
-    "pregnan", "creampie", "ovulation", "womb", "breeding",
+    "腹ボコ", "孕み", "経膣出産",
+    "nakadashi", "impregnation", "x-ray", "cross-section", "stomach deformation",
+    "pregnant", "pregnancy", "creampie", "ovulation", "womb", "uterus", "breeding",
+    "lactation", "breast feeding", "vaginal birth",
   ],
   "d2-control": [
     "催眠", "拘束", "触手", "強制", "調教", "常識改変", "洗脳", "時間停止", "憑依",
     "わからせ", "操り", "操る", "操られ", "凌辱", "睡姦", "睡眠姦", "機械姦", "感覚遮断",
-    "首輪", "bondage", "collar", "hypnosis", "tentacle", "mind control", "forced",
+    "首輪", "レイプ", "目隠し", "奴隷", "女王様", "縛り",
+    "bondage", "bound", "restrained", "collar", "collars", "hypnosis", "tentacle",
+    "tentacles",
+    "mind control", "forced", "rape", "blindfold", "time stop", "slave", "femdom",
+    "shibari",
   ],
   "d2-reaction": [
     "クリ責め", "乳首責め", "オナニー", "自慰", "オホ声", "潮吹き", "絶頂", "アクメ",
-    "アヘ顔", "アヘ声", "ahegao", "masturbation",
+    "アヘ顔", "アヘ声", "強制絶頂",
+    "ahegao", "masturbation", "masturbating", "squirting", "female ejaculation",
+    "orgasm", "female orgasm", "forced orgasm", "clit stimulation",
+    "nipple stimulation",
   ],
   "d2-attr": [
     "メスガキ", "ギャル", "エルフ", "サキュバス", "巫女", "吸血鬼", "魔女", "メイド",
-    "姉", "妹", "ロリ", "ふたなり", "百合", "mesugaki", "loli",
+    "姉", "妹", "姉妹", "ロリ", "ふたなり", "百合", "熟女", "ショタ", "猫耳娘",
+    "悪魔娘", "魔法少女", "ナース", "シスター", "先生", "近親相姦", "寝取られ",
+    "mesugaki", "loli", "elf", "elves", "maid", "maids", "gyaru", "futanari",
+    "yuri", "miko",
+    "witch", "vampire", "succubus", "sister", "milf", "shota", "catgirl",
+    "demon girl", "magical girl", "nurse", "nun", "teacher", "incest",
+    "netorare", "ntr",
   ],
   "d3-reaction": [
     "オナニー", "クリオナ", "自慰", "ガチおな", "本気オナ", "オナ動画", "オホ声",
     "潮吹き", "絶頂", "アクメ", "アヘ顔", "本気汁", "マン汁", "ひくつ", "痙攣",
-    "masturbation",
+    "masturbation", "masturbating", "squirting", "female ejaculation", "orgasm",
+    "female orgasm", "ahegao",
   ],
   "d3-body": [
     "巨乳", "爆乳", "おっぱい", "乳首", "ポロリ", "パイパン", "ピンク", "全裸", "ヌード",
-    "制服", "コスプレ", "水着", "下着", "タイツ", "眼鏡", "お尻", "パンツ",
+    "制服", "コスプレ", "水着", "下着", "タイツ", "眼鏡", "メガネ", "お尻", "デカ尻",
+    "パンツ", "ストッキング", "褐色", "ツインテール", "ランジェリー",
+    "big breasts", "large breasts", "huge breasts", "boobs", "tits", "nipples",
+    "nude", "cosplay", "swimsuit", "swimsuits", "lingerie", "glasses", "ass",
+    "big ass",
+    "panties", "stockings", "schoolgirl uniform", "dark skin", "twintails",
   ],
   "d3-amateur": [
     "素人", "個人撮影", "自撮り", "裏垢", "ハメ撮り", "配信", "ライブチャット",
+    "amateur", "livechat", "live chat",
   ],
   "d3-voyeur": [
-    "盗撮", "隠し撮り", "覗き", "のぞき", "逆さ撮り", "流出", "voyeur", "upskirt",
+    "盗撮", "隠し撮り", "覗き", "のぞき", "逆さ撮り", "流出",
+    "voyeur", "voyeurism", "upskirt", "leaked",
   ],
   "d3-attr": [
-    "妹", "JK", "女子大生", "OL", "姉", "ギャル", "人妻", "熟女", "ロリ", "メイド",
+    "妹", "姉妹", "JK", "女子大生", "JD", "OL", "姉", "ギャル", "人妻", "熟女",
+    "ロリ", "メイド", "ティーン",
+    "wife", "milf", "maid", "gyaru", "loli", "sister", "teen",
   ],
   "d3-scenario": [
-    "診察", "検診", "羞恥", "マッサージ",
+    "診察", "検診", "羞恥", "マッサージ", "massage",
   ],
   "d3-control": [
     "催眠", "拘束", "強制", "調教", "常識改変", "洗脳", "凌辱", "睡姦", "睡眠姦",
     "痴漢", "レ●プ", "レイプ", "機械姦", "感覚遮断",
-    "hypnosis", "bondage", "mind control", "forced",
+    "hypnosis", "bondage", "bound", "restrained", "mind control", "forced", "rape",
   ],
 };
 
-function keywordMatches(kw: string, text: string, lower: string): boolean {
-  // Two-letter all-caps keywords (JK, OL) match as a word unit only,
-  // never inside another ASCII alphanumeric string (hashes, codes).
-  if (/^[A-Z]{2}$/.test(kw)) {
-    return new RegExp(`(?<![A-Za-z0-9])${kw}(?![A-Za-z0-9])`).test(text);
+// Occurrence spans of one keyword. ASCII keywords match as a word
+// unit only (never inside another alphanumeric string: "loli" must
+// not hit "hololive", "thigh" must not hit "thighhighs", "elf" must
+// not hit "self"); Japanese keywords match as substrings.
+function keywordSpans(kw: string, text: string, lower: string): [number, number][] {
+  const spans: [number, number][] = [];
+  if (/^[\x00-\x7F]+$/.test(kw)) {
+    const escaped = kw.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "g");
+    for (const m of lower.matchAll(re)) {
+      spans.push([m.index, m.index + m[0].length]);
+    }
+    return spans;
   }
-  return /[a-z]/.test(kw) ? lower.includes(kw) : text.includes(kw);
+  let at = text.indexOf(kw);
+  while (at >= 0) {
+    spans.push([at, at + kw.length]);
+    at = text.indexOf(kw, at + 1);
+  }
+  return spans;
 }
 
 export function classifyAxes(
@@ -135,12 +182,27 @@ export function classifyAxes(
   const axes: Axis[] = [];
   const axisHits: Partial<Record<Axis, string[]>> = {};
   for (const axis of AXES_BY_DIMENSION[dimension]) {
-    const hits = (AXIS_KEYWORDS[axis] ?? []).filter((kw) =>
-      keywordMatches(kw, text, lower),
+    const matched = (AXIS_KEYWORDS[axis] ?? [])
+      .map((kw) => ({ kw, spans: keywordSpans(kw, text, lower) }))
+      .filter((m) => m.spans.length);
+    // A keyword whose every occurrence sits inside a longer matched
+    // keyword of the same axis is not a separate hit （姉妹 is not
+    // 姉＋妹, スクール水着 is not also 水着, thigh high boots is not
+    // 太もも); a separate occurrence elsewhere still counts.
+    const hits = matched.filter((m) =>
+      m.spans.some(([start, end]) =>
+        !matched.some((other) =>
+          other.kw !== m.kw &&
+          other.spans.some(([os, oe]) => os <= start && end <= oe && oe - os > end - start),
+        ),
+      ),
     );
     if (hits.length) {
       axes.push(axis);
-      axisHits[axis] = hits.slice(0, 6);
+      // Reason chips are canonical tags: 巨乳 and big breasts on the
+      // same item are one hit, shown as 巨乳. No cap: sub-tag counts
+      // and filtering must see every hit (the card display folds).
+      axisHits[axis] = [...new Set(hits.map((m) => canonicalTag(m.kw)))];
     }
   }
   return { axes, axisHits };

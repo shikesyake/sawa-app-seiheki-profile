@@ -722,19 +722,19 @@ function OverviewTab({ data, mode, jumpTo, goDup, blurThumbs, onToggleBlur }: {
             <h3 className="font-semibold">軸の定義（タグ・タイトル分布から再設計）</h3>
             <p className="mt-1 text-[var(--dim)]">
               2次元と3次元で軸セットが違う。各項目のチップに当たったタグ／語が出る。
-              判定材料はタイトル・フォルダ名・取得済みページメタデータのタグ。
+              判定材料はタイトル・フォルダ名・取得済みページメタデータのタグ。日本語と英語の同義タグ（巨乳/big breasts等）は日本語タグに統合し、件数は項目単位で数える。
               フェラ・アナル・乱交などの一般的な行為や人数構成は、どこにでもあるので軸にしない。
             </p>
             <ul className="mt-2 space-y-1.5 text-[var(--dim)]">
-              <li><b className="text-[var(--text)]">2次元・胸・部位・衣装</b>: おっぱい/巨乳/ぱんつ/おへそ/腋/水着/バニー/big breasts/stockings 等。属性（ギャル等）は含めない。</li>
-              <li><b className="text-[var(--text)]">2次元・孕み・排卵・体内</b>: 排卵/妊娠/子宮/中出し/断面図/nakadashi/impregnation/x-ray 等。精液・射精だけでは含めない。</li>
-              <li><b className="text-[var(--text)]">2次元・拘束・催眠・強制</b>: 拘束/催眠/触手/強制/調教/常識改変/bondage/collar 等、意志を縛る・奪う要素だけ。クリ責め・絶頂・堕ちだけでは含めない。</li>
-              <li><b className="text-[var(--text)]">2次元・部位責め・反応</b>: クリ責め/乳首責め/潮吹き/絶頂/アヘ顔/ahegao 等。強制が付く場合（強制絶頂）だけ拘束側にも入る。</li>
+              <li><b className="text-[var(--text)]">2次元・胸・部位・衣装</b>: おっぱい/巨乳/パンツ/おへそ/腋/水着/バニーガール/ストッキング等。属性（ギャル等）は含めない。</li>
+              <li><b className="text-[var(--text)]">2次元・孕み・排卵・体内</b>: 排卵/妊娠/孕み/子宮/中出し/断面図等。精液・射精だけでは含めない。</li>
+              <li><b className="text-[var(--text)]">2次元・拘束・催眠・強制</b>: 拘束/催眠/触手/強制/調教/常識改変/首輪等、意志を縛る・奪う要素だけ。クリ責め・絶頂・堕ちだけでは含めない。</li>
+              <li><b className="text-[var(--text)]">2次元・部位責め・反応</b>: クリ責め/乳首責め/潮吹き/絶頂/アヘ顔等。強制が付く場合（強制絶頂）だけ拘束側にも入る。</li>
               <li><b className="text-[var(--text)]">2次元・属性・関係</b>: ギャル/エルフ/サキュバス/巫女/吸血鬼/魔女/姉/妹/メイド/ふたなり/百合 等。</li>
-              <li><b className="text-[var(--text)]">3次元・自慰・反応</b>: オナニー/クリオナ/自慰/オホ声/潮吹き/絶頂/本気汁/ひくつき 等。拘束・強制とは無関係。</li>
+              <li><b className="text-[var(--text)]">3次元・自慰・反応</b>: オナニー/クリオナ/オホ声/潮吹き/絶頂/本気汁/ひくつき等。拘束・強制とは無関係。</li>
               <li><b className="text-[var(--text)]">3次元・身体・衣装</b>: 巨乳/乳首/パイパン/ピンク/全裸/制服/コスプレ 等。</li>
               <li><b className="text-[var(--text)]">3次元・素人・個人撮影・配信</b>: 素人/個人撮影/自撮り/裏垢/ハメ撮り/配信/ライブチャット。</li>
-              <li><b className="text-[var(--text)]">3次元・盗撮・覗き・流出</b>: 盗撮/隠し撮り/覗き/流出/voyeur/upskirt。無断撮影・覗きで、拘束・催眠・強制ではない（jpvyの定型表記を含むため件数は多めに出る）。</li>
+              <li><b className="text-[var(--text)]">3次元・盗撮・覗き・流出</b>: 盗撮/隠し撮り/覗き/逆さ撮り/流出。無断撮影・覗きで、拘束・催眠・強制ではない（jpvyの定型表記を含むため件数は多めに出る）。</li>
               <li><b className="text-[var(--text)]">3次元・属性</b>: 妹/女子大生/OL/姉/ギャル/人妻/熟女/メイド 等の売り文句属性。</li>
               <li><b className="text-[var(--text)]">3次元・診察・羞恥</b>: 診察/検診/羞恥/マッサージ（動画タグ分布で独立した塊）。</li>
               <li><b className="text-[var(--text)]">3次元・拘束・強制・催眠</b>: 拘束/強制/調教/痴漢/レイプ等、実際に縛る・意志を奪う・強制する要素だけ。盗撮・自慰・反応は含めない。</li>
@@ -2090,7 +2090,13 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
                 // An axis left with no terms shows its label alone.
                 // Every term shown is a tap target selecting that axis
                 // + exact sub-tag.
-                const hits = (item.axisHits[axis] ?? [])
+                const allHits = item.axisHits[axis] ?? [];
+                // Display folds to 6 terms (selected term first);
+                // counts/filtering server-side see every hit.
+                const hits = (activeAxis === axis && activeAxisTag &&
+                    allHits.includes(activeAxisTag)
+                  ? [activeAxisTag, ...allHits.filter((t) => t !== activeAxisTag)]
+                  : allHits).slice(0, 6);
                 const tappable = AXES_BY_DIM[item.dimension].includes(axis);
                 return (
                   <span key={axis} className="rounded-full border px-2 py-0.5 text-[11px] leading-4"
@@ -2119,6 +2125,7 @@ function ItemRow({ item, thumb, blurAll, meta: metaProp, onTag, onAuthor, active
                         </Fragment>
                       );
                     })}
+                    {allHits.length > hits.length && `・他${allHits.length - hits.length}`}
                     {hits.length === 0 && item.overridden && "：手動"}
                   </span>
                 );
@@ -2348,7 +2355,8 @@ function DupTab({ mode, jumpTo }: { mode: Dimension; jumpTo: (p: JumpPatch) => v
           </p>
           <p className="mono text-xs">
             定型タイトル{d.stats.genericExamples.map((e) => `「${e.title}」${e.n}件`).join("・")}
-            {d.stats.templateKeywordExample
+            {d.stats.templateKeywordExample &&
+              `、定型キーワード「${d.stats.templateKeywordExample.keyword}」${d.stats.templateKeywordExample.n}件/${d.stats.templateKeywordExample.domainTotal}件（${d.stats.templateKeywordExample.domain}）`}
           </p>
           {mode === "2d" && (
             <p>
@@ -2376,7 +2384,7 @@ const AUTHOR_NOTES: Record<string, string> = {
 
 // Author aggregation is a 2D-side item: creators are bundled from 2D
 // items only (bookshelf folders + 2D bookmarks + fetched metadata).
-function AuthorTab({ data, split, jumpTo }: {
+function AuthorTab({ data: _data, split, jumpTo }: {
   data: Overview; split: Split; jumpTo: (p: JumpPatch) => void;
 }) {
   const dup = useQuery({
@@ -2587,10 +2595,6 @@ function NotesTab() {
           title: "核はセックスより、ドアップの本気自慰",
           body: [
             "3次元で最も刺さるのはセックスそのものではなく、女性器ドアップで本気で自慰し、本気汁が垂れて、ひくついているもの。女1人で、身体の反応そのものが画面の中心にある構図。共通の核である「意志より先に身体が決める」が、実写ではこの形になる。",
-          ],
-        },
-        {
-          body: [
           ],
         },
         {

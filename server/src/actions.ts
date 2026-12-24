@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { SEED_BOOKMARKS, SEED_BOOKSHELF } from "./seed-data";
@@ -16,6 +16,7 @@ import { buildDupIndex, dupWeight, extractCreatorName, normAuthorName, type DupD
 import { bookshelfThumbStats, importBookshelfThumbs, resolveThumbnails, thumbnailStats } from "./thumbnails";
 import { metadataStats, resolveMetadata, topMetaTags } from "./metadata";
 import { pageKindOf, type PageKind } from "./pagekind";
+import { canonicalTag, canonicalTags, isKnownTag, tagAliases } from "./tags";
 
 // pixiv bookmark tag frequencies (2026-12-20, top tags; 系計 = combined variants).
 const PIXIV_TAGS: [string, number][] = [
@@ -60,8 +61,14 @@ let seeding: Promise<void> | null = null;
 // the matched tag/keyword is stored as the reason. Existing rows are
 // reclassified once under the new taxonomy; manual overrides
 // (overridden = 1) are never touched.
-// another ASCII string. Existing rows reclassify once under v5.
-const AXIS_TAXONOMY_VERSION = "5";
+// v6 (2026-12-24): Japanese and English tags are one canonical tag
+// (tags.ts) — reason hits, metadata tags, counts, filters and search
+// all use the Japanese name, deduped per item. Existing rows
+// reclassify once under v6; manual overrides keep their axes and
+// their stored hits are canonicalized on display. v7 drops the
+// 6-hit cap so sub-tag counts cover every matched tag; v8 adds
+// plural spellings (collars, bunny girls, …) as the same tag.
+const AXIS_TAXONOMY_VERSION = "8";
 let reclassifying: Promise<void> | null = null;
 
 function axisText(
@@ -71,7 +78,9 @@ function axisText(
   const base = source === "bookshelf" ? `${folderPath ?? ""}/${title}` : title;
   if (metaStatus !== "ok" || !metaTagsJson) return base;
   try {
-    const tags = JSON.parse(metaTagsJson) as string[];
+    // Canonical tags join the classification text, so a metadata tag
+    // written オナ / jk / 自慰 classifies exactly like オナニー / JK.
+    const tags = canonicalTags(JSON.parse(metaTagsJson) as string[]);
     return `${base} ${tags.join(" ")}`;
   } catch {
     return base;
@@ -388,7 +397,7 @@ function metaOut(row: MetaRow | null | undefined): z.infer<typeof itemOut>["meta
   return {
     status: row.status, author: row.author, circle: row.circle, series: row.series,
     language: row.language, pageCount: row.pageCount,
-    tags: JSON.parse(row.tagsJson) as string[],
+    tags: canonicalTags(JSON.parse(row.tagsJson) as string[]),
     sourceNote: row.sourceNote, reason: row.reason,
   };
 }
@@ -412,7 +421,12 @@ function toOut(
     inBookshelf: r.inBookshelf === 1, dimension: r.dimension,
     dimensionBasis: r.dimensionBasis,
     axes: JSON.parse(r.axesJson) as Axis[],
-    axisHits: JSON.parse(r.axisHitsJson) as Record<string, string[]>,
+    // Stored hits of manual overrides may predate canonical tags;
+    // display always shows the common Japanese tag, deduped.
+    axisHits: Object.fromEntries(
+      Object.entries(JSON.parse(r.axisHitsJson) as Record<string, string[]>)
+        .map(([axis, hits]) => [axis, canonicalTags(hits)]),
+    ),
     overridden: r.overridden === 1,
     pageKind: kind.kind,
     pageKindBasis: kind.basis,
@@ -719,7 +733,7 @@ export const Actions = {
   }),
 
   searchItems: defineAction({
-    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis and, within a selected axis, the exact reason tag/keyword that classified items into it (axisTag, with per-tag counts returned as axisTags under the other filters), domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
+    description: "Searches and filters collection items by text (including fetched metadata author/circle/series/tags; Japanese and English spellings of a tag are one canonical Japanese tag, so searching or filtering by 巨乳 also matches big breasts and vice versa, counted once per item), source, dimension, bookmark page kind (work pages by default; author/listing/search pages and unknown-shape pages are separate tabs with counts, never mixed into the work list), axis and, within a selected axis, the exact reason tag/keyword that classified items into it (axisTag, with per-tag counts returned as axisTags under the other filters), domain, author or metadata tag, paginated; dup sort orders by duplicate/repetition score (for pixiv tag aggregates the score is log2 of tag frequency, so source=pixiv with sort=dup is frequency order); author sort groups items by author entity, most-bookmarked authors first, unknown authors last, and reports unchecked work items whose author metadata can still be fetched.",
     request: z.object({
       query: z.string().max(200).default(""),
       source: z.enum(["all", "bookshelf", "bookmark", "pixiv"]).default("all"),
@@ -788,27 +802,24 @@ export const Actions = {
       if (args.domains.length) {
         conds.push(inArray(schema.items.domain, args.domains));
       }
-      if (args.tag) {
-        // Exact tag match inside the JSON array (quotes delimit entries).
-        conds.push(like(schema.itemMetadata.tagsJson, `%"${args.tag.replace(/[%_"]/g, "")}"%`));
-      }
-      // author filtering is entity-aware (cross-source merged authors) and
-      // handled in the in-memory path below; "__unknown__" = 作者不明 only.
+      // Tag and text search run in memory below: both are canonical-
+      // tag aware （巨乳 matches big breasts metadata and vice versa),
+      // which a SQL LIKE over the raw stored spellings cannot express.
+      // author filtering is entity-aware (cross-source merged authors)
+      // there too; "__unknown__" = 作者不明 only.
       const q = args.query.trim();
-      if (q) {
-        const pat = `%${q.replace(/[%_]/g, "")}%`;
-        const textCond = or(
-          like(schema.items.title, pat),
-          like(schema.items.folderPath, pat),
-          like(schema.items.author, pat),
-          like(schema.items.domain, pat),
-          like(schema.itemMetadata.author, pat),
-          like(schema.itemMetadata.circle, pat),
-          like(schema.itemMetadata.series, pat),
-          like(schema.itemMetadata.tagsJson, pat),
-        );
-        if (textCond) conds.push(textCond);
-      }
+      const tagFilter = args.tag ? canonicalTag(args.tag) : "";
+      const queryTag = q && isKnownTag(q) ? canonicalTag(q) : "";
+      const queryAliases = queryTag ? tagAliases(q) : [];
+      const aliasInText = (alias: string, text: string): boolean => {
+        if (/^[\x00-\x7F]+$/.test(alias)) {
+          const escaped = alias.toLowerCase()
+            .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`)
+            .test(text.toLowerCase());
+        }
+        return text.includes(alias);
+      };
       const where = conds.length ? and(...conds) : undefined;
       const dup = await loadDupIndex(ctx, args.dimension);
       {
@@ -828,10 +839,11 @@ export const Actions = {
         const authorNorm = args.author && args.author !== "__unknown__"
           ? normAuthorName(args.author)
           : "";
-        // Sub-tag filter inside the selected axis.
+        // Sub-tag filter inside the selected axis. An English
+        // spelling selects the same canonical Japanese sub-tag.
         const axisTag = args.axis !== "all" && args.axis !== "none"
           && args.axisTag
-          ? args.axisTag
+          ? canonicalTag(args.axisTag)
           : "";
         const filtered = all
           .map(({ item: r, meta }) => {
@@ -846,11 +858,14 @@ export const Actions = {
             if (args.axis !== "all" && args.axis !== "none") {
               try {
                 const parsed = JSON.parse(r.axisHitsJson) as Record<string, string[]>;
-                hits = parsed[args.axis] ?? [];
+                hits = canonicalTags(parsed[args.axis] ?? []);
               } catch {
                 hits = [];
               }
             }
+            const metaTags = meta?.status === "ok"
+              ? canonicalTags(JSON.parse(meta.tagsJson) as string[])
+              : [];
             let axes: string[] = [];
             try {
               axes = JSON.parse(r.axesJson) as string[];
@@ -858,11 +873,37 @@ export const Actions = {
               axes = [];
             }
             return {
-              r, meta, kind, pageCreator, hits, axes,
+              r, meta, kind, pageCreator, hits, axes, metaTags,
               score: dup.byId.get(r.id)?.score ?? 0,
             };
           })
           .filter((x) => !args.dupOnly || x.score > 0)
+          // Metadata tag filter: canonical equality, so tapping 巨乳
+          // also catches items whose page only said big breasts.
+          .filter((x) => !tagFilter || x.metaTags.includes(tagFilter))
+          .filter((x) => {
+            if (!q) return true;
+            const fields = [
+              x.r.title, x.r.folderPath ?? "", x.r.author ?? "",
+              x.r.domain ?? "", x.meta?.author ?? "", x.meta?.circle ?? "",
+              x.meta?.series ?? "",
+            ];
+            if (queryTag) {
+              // Exact known tag: every spelling searches the same
+              // set — canonical metadata tag, or any alias in the
+              // title / path / author fields.
+              if (x.metaTags.includes(queryTag)) return true;
+              return fields.some((f) =>
+                queryAliases.some((alias) => aliasInText(alias, f)));
+            }
+            const lower = q.toLowerCase();
+            // Partial text also reaches a tag through any spelling:
+            // "breast" finds items whose page only said big breasts
+            // (stored/displayed as 巨乳), "masturb" finds オナニー.
+            return fields.some((f) => f.toLowerCase().includes(lower)) ||
+              x.metaTags.some((t) =>
+                tagAliases(t).some((a) => a.toLowerCase().includes(lower)));
+          })
           .filter((x) => {
             if (!args.author) return true;
             if (args.author === "__unknown__") {

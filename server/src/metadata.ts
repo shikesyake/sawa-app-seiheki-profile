@@ -10,6 +10,7 @@ import type { Ctx } from "@hatch/space-sdk";
 import { and, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { pageKindOf } from "./pagekind";
+import { canonicalTags } from "./tags";
 import {
   BROWSER_UA, fetchPixivEmbed, fetchWithTimeout, isFetchableUrl,
   isPixivUrl, isTransientFailureReason, pixivIllustId,
@@ -313,7 +314,7 @@ function toResult(
     series: row.series,
     language: row.language,
     pageCount: row.pageCount,
-    tags: JSON.parse(row.tagsJson) as string[],
+    tags: canonicalTags(JSON.parse(row.tagsJson) as string[]),
     sourceNote: row.sourceNote,
     reason: row.reason,
   };
@@ -470,7 +471,9 @@ export async function topMetaTags(
   const counts = new Map<string, number>();
   for (const r of rows) {
     if (pageKindOf("bookmark", r.url, r.title).kind === "nonwork") continue;
-    for (const tag of JSON.parse(r.tagsJson) as string[]) {
+    // Canonical tags, deduped per item: an item tagged both 巨乳 and
+    // big breasts counts once under 巨乳.
+    for (const tag of canonicalTags(JSON.parse(r.tagsJson) as string[])) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
   }
