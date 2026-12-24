@@ -750,6 +750,12 @@ export const Actions = {
       // other filters (before the axisTag filter itself, so sibling
       // counts stay put), with counts, most frequent first. Empty
       axisTags: z.array(z.object({ tag: z.string(), n: z.number() })),
+      // Item counts per axis (plus "all" / "none") on the selected
+      // page-kind tab under every other filter (query, source, site,
+      // author, tag, dup) but before the axis filter itself, so the
+      // axis buttons always show live counts that move with the
+      // search box — the AND combination is visible, not assumed.
+      axisCounts: z.record(z.string(), z.number()),
       // Counts per page kind under the same filters (before the kind
       // tab itself), so the tab labels always show real numbers.
       pageKindCounts,
@@ -778,8 +784,8 @@ export const Actions = {
       const conds: SQL[] = [];
       if (args.source !== "all") conds.push(eq(schema.items.source, args.source));
       conds.push(eq(schema.items.dimension, args.dimension));
-      if (args.axis === "none") conds.push(eq(schema.items.axesJson, "[]"));
-      else if (args.axis !== "all") conds.push(like(schema.items.axesJson, `%"${args.axis}"%`));
+      // The axis filter is applied in memory below (not in SQL) so
+      // axisCounts can be computed under the other filters before it.
       if (args.domains.length) {
         conds.push(inArray(schema.items.domain, args.domains));
       }
@@ -851,8 +857,14 @@ export const Actions = {
                 hits = [];
               }
             }
+            let axes: string[] = [];
+            try {
+              axes = JSON.parse(r.axesJson) as string[];
+            } catch {
+              axes = [];
+            }
             return {
-              r, meta, kind, pageCreator, hits,
+              r, meta, kind, pageCreator, hits, axes,
               score: dup.byId.get(r.id)?.score ?? 0,
             };
           })
@@ -869,10 +881,28 @@ export const Actions = {
             return [x.pageCreator.name, ...x.pageCreator.aliases]
               .some((n) => normAuthorName(n) === authorNorm);
           });
+        // Axis counts on this page-kind tab under every other filter
+        // (search query included) and before the axis filter itself:
+        // typing in the search box visibly moves these numbers, and
+        // the selected axis button shows its live count.
+        const axisCounts: Record<string, number> = { all: 0, none: 0 };
+        for (const x of filtered) {
+          if (x.kind !== args.pageKind) continue;
+          axisCounts.all = (axisCounts.all ?? 0) + 1;
+          if (x.axes.length === 0) axisCounts.none = (axisCounts.none ?? 0) + 1;
+          for (const a of x.axes) axisCounts[a] = (axisCounts[a] ?? 0) + 1;
+        }
+        // Axis filter (AND with query/source/site/author/tag/dup,
+        // which are already applied above).
+        const axisBase = args.axis === "all"
+          ? filtered
+          : args.axis === "none"
+            ? filtered.filter((x) => x.axes.length === 0)
+            : filtered.filter((x) => x.axes.includes(args.axis));
         // Sub-tag candidates.
         const axisTagCounts = new Map<string, number>();
         if (args.axis !== "all" && args.axis !== "none") {
-          for (const x of filtered) {
+          for (const x of axisBase) {
             if (x.kind !== args.pageKind) continue;
             for (const term of new Set(x.hits)) {
               if (isMinorFilterTerm(term)) continue;
@@ -884,8 +914,8 @@ export const Actions = {
           .map(([tag, n]) => ({ tag, n }))
           .sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag, "ja"));
         const axisFiltered = axisTag
-          ? filtered.filter((x) => x.hits.includes(axisTag))
-          : filtered;
+          ? axisBase.filter((x) => x.hits.includes(axisTag))
+          : axisBase;
         const kindCounts: Record<PageKind, number> = { work: 0, nonwork: 0, unknown: 0 };
         for (const x of axisFiltered) kindCounts[x.kind] += 1;
         const scored = axisFiltered.filter((x) => x.kind === args.pageKind);
@@ -1009,6 +1039,7 @@ export const Actions = {
           items: pageRows.map((x) => toOut(x.r, dup, x.meta, groupById.get(x.r.id) ?? null)),
           total: scored.length,
           axisTags,
+          axisCounts,
           pageKindCounts: kindCounts,
           fetchStats: { thumb: thumbFetch, meta: metaFetch },
           authorFetch,

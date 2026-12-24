@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64, SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
 
@@ -441,7 +441,7 @@ export function App() {
                     }`}
                     style={mode === d ? { background: DIM_COLOR[d] } : undefined}
                   >
-                    {DIM_LABEL[d]}
+                    {mode === d ? "✓ " : ""}{DIM_LABEL[d]}
                   </button>
                 ))}
               </div>
@@ -893,12 +893,38 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
 }) {
   const [queryDraft, setQueryDraft] = useState(filters.query);
   const [sitesOpen, setSitesOpen] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const pageSize = 50;
   const result = useQuery({
     queryKey: ["items", mode, filters],
     queryFn: () => api.searchItems({ ...filters, dimension: mode, pageSize }),
+    // Keep the previous list (and its counts) on screen while the new
+    // filter combination loads, instead of blanking to 検索中….
+    placeholderData: keepPreviousData,
     ...READ_RETRY,
   });
+  // The search box applies live (debounced) and ANDs with axis /
+  // sub-tag / site / source: typing, editing or clearing the query
+  // never resets those selections, and changing them never clears
+  // the query. External query changes (jumps from 重複 etc.) sync
+  // into the box; the user's own typing is not overwritten.
+  const prevQueryRef = useRef(filters.query);
+  useEffect(() => {
+    if (filters.query !== prevQueryRef.current) {
+      if (queryDraft === prevQueryRef.current) setQueryDraft(filters.query);
+      prevQueryRef.current = filters.query;
+    }
+  }, [filters.query, queryDraft]);
+  useEffect(() => {
+    if (queryDraft === filters.query) return;
+    const t = setTimeout(() => {
+      setFilters({ ...filters, query: queryDraft, page: 0 });
+    }, 400);
+    return () => clearTimeout(t);
+    // filters is a dependency on purpose: tapping an axis/site chip
+    // while a debounce is pending must not let the timer fire with
+    // the stale filter set and undo that tap.
+  }, [queryDraft, filters, setFilters]);
   // Author/listing/search pages get no cover or metadata fetch.
   // Bookshelf covers are imported, not fetched, but resolve through
   // the same query so imported covers display (and cache) alike.
@@ -1005,6 +1031,25 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
   };
   const total = result.data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / pageSize));
+  // Live per-axis counts under the other filters (search included).
+  const axisCounts = result.data?.axisCounts ?? {};
+  const axisCountLabel = (key: string) =>
+    result.data ? ` ${fmt(axisCounts[key] ?? 0)}` : "";
+  const selectedAxisTagCount = filters.axisTag
+    ? result.data?.axisTags.find((t) => t.tag === filters.axisTag)?.n
+    : undefined;
+  // Selected sites by their picker names, for the site button and
+  // the selection summary (domain list alone reads as raw hosts).
+  const siteNames = [...new Set(filters.domains.map((d) =>
+    SITE_GROUPS.find((g) => g.domains.includes(d))?.label ?? d))];
+  const sortLabel = filters.sort === "source" ? "ソース順"
+    : filters.sort === "title" ? "タイトル順"
+    : filters.sort === "dup" ? "刺さり度順" : "作者グループ順";
+  const axisLabel = filters.axis === "all" ? "軸すべて"
+    : filters.axis === "none" ? "軸なし" : AXIS_LABEL[filters.axis];
+  const hasNarrowing = filters.axis !== "all" || !!filters.axisTag ||
+    !!filters.query || filters.domains.length > 0 || !!filters.author ||
+    !!filters.tag || filters.dupOnly;
 
   return (
     <div>
@@ -1019,12 +1064,97 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
           placeholder="タイトル・作者・タグ・ドメインで検索"
           className="min-w-0 flex-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 text-base"
         />
+        {(queryDraft || filters.query) && (
+          <button type="button" aria-label="検索語を消す"
+            onClick={() => { setQueryDraft(""); set({ query: "" }); }}
+            className="shrink-0 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 font-bold text-[var(--dim)]">
+            ×
+          </button>
+        )}
         <button type="submit" className="shrink-0 rounded-[var(--radius)] bg-[var(--accent)] px-4 font-semibold text-[var(--on-accent)]">
           検索
         </button>
       </form>
 
-      <div className="mt-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2">
+      <div ref={panelRef} style={{ scrollMarginTop: 128 }}
+        className="mt-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-2">
+      {/* Selection summary: everything currently narrowing the list,
+          in one line at the top of the panel, with the combined
+          count. Tapping a work card's chip updates this too. */}
+      <div className="flex flex-wrap items-center gap-1.5 pb-2" role="status"
+        aria-label="現在の選択">
+        <span className="text-xs font-bold text-[var(--dim)]">選択中</span>
+        <span className="mono rounded-full px-2.5 py-1 text-xs font-bold text-black/75"
+          style={{ background: DIM_COLOR[mode] }}>{DIM_LABEL[mode]}</span>
+        <span className="rounded-full bg-[var(--surface2)] px-2.5 py-1 text-xs font-semibold">
+          {siteNames.length > 0
+            ? siteNames.slice(0, 3).join("・") + (siteNames.length > 3 ? ` 他${siteNames.length - 3}` : "")
+            : SOURCE_LABEL[filters.source]}
+        </span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+          filters.axis !== "all"
+            ? "bg-[var(--accent)] text-[var(--on-accent)]"
+            : "bg-[var(--surface2)] text-[var(--dim)]"}`}>
+          {axisLabel}
+          {filters.axisTag && ` › ${filters.axisTag}`}
+          {filters.axis !== "all" && result.data &&
+            ` ${fmt(filters.axisTag ? (selectedAxisTagCount ?? total) : (axisCounts[filters.axis] ?? total))}件`}
+          {(filters.axis !== "all" || filters.axisTag) && (
+            <button type="button" aria-label="軸の絞り込みを解除"
+              onClick={() => set({ axis: "all", axisTag: "" })}
+              className="ml-1.5 font-bold">×</button>
+          )}
+        </span>
+        {filters.query && (
+          <span className="rounded-full bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-[var(--on-accent)]">
+            検索「{filters.query}」
+            <button type="button" aria-label="検索語の絞り込みを解除"
+              onClick={() => { setQueryDraft(""); set({ query: "" }); }}
+              className="ml-1.5 font-bold">×</button>
+          </span>
+        )}
+        {filters.author && (
+          <span className="rounded-full bg-[var(--surface2)] px-2.5 py-1 text-xs font-semibold">
+            作者: {filters.author === "__unknown__" ? "作者不明" : filters.author}
+            <button type="button" aria-label="作者絞り込みを解除"
+              onClick={() => set({ author: "" })} className="ml-1.5 font-bold">×</button>
+          </span>
+        )}
+        {filters.tag && (
+          <span className="rounded-full bg-[var(--surface2)] px-2.5 py-1 text-xs font-semibold">
+            タグ: {filters.tag}
+            <button type="button" aria-label="タグ絞り込みを解除"
+              onClick={() => set({ tag: "" })} className="ml-1.5 font-bold">×</button>
+          </span>
+        )}
+        {filters.dupOnly && (
+          <span className="rounded-full bg-[var(--surface2)] px-2.5 py-1 text-xs font-semibold">
+            重複・反復ありのみ
+            <button type="button" aria-label="重複・反復ありのみを解除"
+              onClick={() => set({ dupOnly: false })} className="ml-1.5 font-bold">×</button>
+          </span>
+        )}
+        <span className="rounded-full bg-[var(--surface2)] px-2.5 py-1 text-xs text-[var(--dim)]">
+          {sortLabel}
+        </span>
+        <span className="mono ml-auto text-sm font-bold">
+          {result.isPending ? "検索中…" : `${fmt(total)}件`}
+          {result.isFetching && !result.isPending &&
+            <span className="ml-1 text-xs font-medium text-[var(--dim)]">更新中…</span>}
+        </span>
+        {hasNarrowing && (
+          <button type="button"
+            aria-label="絞り込みを全部解除"
+            onClick={() => {
+              setQueryDraft("");
+              set({ query: "", axis: "all", axisTag: "", domains: [],
+                author: "", tag: "", dupOnly: false });
+            }}
+            className="text-xs font-medium text-[var(--accent)]">
+            全部解除
+          </button>
+        )}
+      </div>
       <div className="flex gap-1 rounded-lg bg-[var(--surface2)] p-1"
         role="group" aria-label="ページ種別の切替（作品ページと作者・一覧ページを分ける）">
         {(["work", "nonwork", "unknown"] as PageKind[]).map((kind) => (
@@ -1074,15 +1204,20 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
             </Chip>
           );
         })()}
-        <button type="button" aria-expanded={sitesOpen}
-          aria-label={sitesOpen ? "サイト別絞り込みを閉じる" : "サイト別絞り込みを開く"}
+        <button type="button" aria-expanded={sitesOpen} aria-pressed={filters.domains.length > 0}
+          aria-label={sitesOpen ? "サイト別絞り込みを閉じる"
+            : filters.domains.length > 0
+              ? `サイト ${siteNames.join("、")} を選択中。サイト別絞り込みを開く`
+              : "サイト別絞り込みを開く"}
           onClick={() => setSitesOpen(!sitesOpen)}
           className={`shrink-0 rounded-full border px-3 text-sm ${
             filters.domains.length > 0
               ? "border-transparent bg-[var(--accent)] font-semibold text-[var(--on-accent)]"
               : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           }`}>
-          サイト{filters.domains.length > 0 ? ` ${filters.domains.length}` : ""} {sitesOpen ? "▴" : "▾"}
+          {siteNames.length > 0
+            ? `サイト: ${siteNames.slice(0, 2).join("・")}${siteNames.length > 2 ? ` 他${siteNames.length - 2}` : ""}`
+            : "サイト"} {sitesOpen ? "▴" : "▾"}
         </button>
       </div>
       {sitesOpen && (
@@ -1123,27 +1258,45 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         </div>
       )}
       <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[var(--border)] pt-2" role="group" aria-label="軸で絞り込み">
-        <Chip active={filters.axis === "all"} onClick={() => set({ axis: "all", axisTag: "" })}>軸すべて</Chip>
+        <Chip active={filters.axis === "all"} onClick={() => set({ axis: "all", axisTag: "" })}
+          label={`軸すべて${axisCountLabel("all")}件${filters.axis === "all" ? "（選択中）" : ""}`}>
+          {`${filters.axis === "all" ? "✓ " : ""}軸すべて${axisCountLabel("all")}`}
+        </Chip>
         {AXES_BY_DIM[mode].map((axis) => (
           <Chip key={axis} active={filters.axis === axis}
-            onClick={() => set({ axis, axisTag: "" })}>{AXIS_LABEL[axis]}</Chip>
+            onClick={() => set({ axis, axisTag: "" })}
+            label={`${AXIS_LABEL[axis]}${axisCountLabel(axis)}件${filters.axis === axis ? "（選択中）" : ""}で絞り込み`}>
+            {`${filters.axis === axis ? "✓ " : ""}${AXIS_LABEL[axis]}${axisCountLabel(axis)}`}
+          </Chip>
         ))}
-        <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none", axisTag: "" })}>軸なし</Chip>
+        <Chip active={filters.axis === "none"} onClick={() => set({ axis: "none", axisTag: "" })}
+          label={`軸なし${axisCountLabel("none")}件${filters.axis === "none" ? "（選択中）" : ""}`}>
+          {`${filters.axis === "none" ? "✓ " : ""}軸なし${axisCountLabel("none")}`}
+        </Chip>
       </div>
-      {filters.axis !== "all" && filters.axis !== "none" &&
-        (result.data?.axisTags.length ?? 0) > 0 && (
+      {filters.axis !== "all" && filters.axis !== "none" && (
         <div className="mt-1.5 flex flex-wrap gap-1.5" role="group"
           aria-label={`${AXIS_LABEL[filters.axis]}の具体タグで絞り込み`}>
           <SubChip active={filters.axisTag === ""}
             onClick={() => set({ axisTag: "" })}
-            label={`${AXIS_LABEL[filters.axis]}すべてを表示`}>
-            すべて
+            label={`${AXIS_LABEL[filters.axis]}すべて${axisCountLabel(filters.axis)}件を表示${filters.axisTag === "" ? "（選択中）" : ""}`}>
+            {`${filters.axisTag === "" ? "✓ " : ""}すべて${axisCountLabel(filters.axis)}`}
           </SubChip>
+          {/* The selected sub-tag stays visible even when the search
+              query narrows its count to 0 and it drops out of the
+              candidate list — the selection never just vanishes. */}
+          {filters.axisTag && selectedAxisTagCount === undefined && (
+            <SubChip active
+              onClick={() => set({ axisTag: "" })}
+              label={`${AXIS_LABEL[filters.axis]}の${filters.axisTag}（選択中、現在の条件では0件）。タップで解除`}>
+              {`✓ ${filters.axisTag} 0`}
+            </SubChip>
+          )}
           {result.data?.axisTags.map(({ tag, n }) => (
             <SubChip key={tag} active={filters.axisTag === tag}
               onClick={() => set({ axisTag: filters.axisTag === tag ? "" : tag })}
-              label={`${AXIS_LABEL[filters.axis as Axis]}の${tag}（${fmt(n)}件）だけを表示`}>
-              {`${tag} ${fmt(n)}`}
+              label={`${AXIS_LABEL[filters.axis as Axis]}の${tag}（${fmt(n)}件）だけを表示${filters.axisTag === tag ? "（選択中）" : ""}`}>
+              {`${filters.axisTag === tag ? "✓ " : ""}${tag} ${fmt(n)}`}
             </SubChip>
           ))}
         </div>
@@ -1166,37 +1319,14 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
         </Chip>
       </div>
 
-      {(filters.domains.length > 0 || filters.author || filters.tag) && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-          {filters.domains.length > 0 && (
-            <span className="mono rounded-full bg-[var(--surface2)] px-3 py-1">
-              サイト: {filters.domains.slice(0, 3).join("、")}
-              {filters.domains.length > 3 && ` 他${filters.domains.length - 3}`}
-              <button type="button" aria-label="サイト絞り込みを解除" onClick={() => set({ domains: [] })} className="ml-2 font-bold">×</button>
-            </span>
-          )}
-          {filters.author && (
-            <span className="rounded-full bg-[var(--surface2)] px-3 py-1">
-              作者: {filters.author === "__unknown__" ? "作者不明" : filters.author}
-              <button type="button" aria-label="作者絞り込みを解除" onClick={() => set({ author: "" })} className="ml-2 font-bold">×</button>
-            </span>
-          )}
-          {filters.tag && (
-            <span className="rounded-full bg-[var(--surface2)] px-3 py-1">
-              タグ: {filters.tag}
-              <button type="button" aria-label="タグ絞り込みを解除" onClick={() => set({ tag: "" })} className="ml-2 font-bold">×</button>
-            </span>
-          )}
-        </div>
-      )}
-
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-2">
         <p className="mono text-sm text-[var(--dim)]" role="status">
-          {result.isPending ? "検索中…" : `${fmt(total)} 件`}
+          {result.isPending ? "検索中…"
+            : `${DIM_LABEL[mode]}・${axisLabel}${filters.axisTag ? ` › ${filters.axisTag}` : ""}${filters.query ? `・検索「${filters.query}」` : ""}：${fmt(total)} 件${result.isFetching ? "（更新中…）" : ""}`}
         </p>
-        <label className="flex items-center gap-2 text-sm text-[var(--dim)]">
+        <label className="flex shrink-0 items-center gap-2 text-sm whitespace-nowrap text-[var(--dim)]">
           並び順
           <select aria-label="並び順" value={filters.sort}
             onChange={(e) => set({ sort: e.target.value as Filters["sort"] })}
@@ -1254,11 +1384,16 @@ function ExploreTab({ mode, filters, setFilters, split, blurAll, onToggleBlur, b
               onTag={(tag) => set({ tag })}
               activeAxis={filters.axis}
               activeAxisTag={filters.axisTag}
-              onAxisTag={(axis, term) => set(
-                filters.axis === axis && filters.axisTag === term
-                  ? { axisTag: "" }
-                  : { axis, axisTag: term },
-              )}
+              onAxisTag={(axis, term) => {
+                set(
+                  filters.axis === axis && filters.axisTag === term
+                    ? { axisTag: "" }
+                    : { axis, axisTag: term },
+                );
+                // Bring the selection panel back into view so the
+                // updated axis + sub-tag selection is actually seen.
+                panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
               onAuthor={mode === "2d"
                 ? (name) => setFilters({
                     ...DEFAULT_FILTERS, author: name, sort: "dup",
